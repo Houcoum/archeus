@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F6F2EA">
+<title>Archeus</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="mobile.css">
+</head>
+<body>
+<header class="hd">
+  <svg width="34" height="34" viewBox="60 70 260 260" aria-hidden="true"><g fill="none" stroke="#9C7F50" stroke-width="4"><circle cx="190" cy="200" r="95"/><line x1="71" y1="262" x2="309" y2="262"/><line x1="190" y1="81" x2="190" y2="103"/><line x1="190" y1="297" x2="190" y2="319"/></g><path d="M35.91 -38.99V-42.23H89.78V-38.99ZM67.33 -127.1 110.22 -3.24H123.19V0H74.98V-3.24H92.02L59.35 -104.41 24.11 -3.24H41.73V0H5.15V-3.24H20.37L63.92 -127.1Z" fill="#9C7F50" transform="translate(125.83,262.34)"/></svg>
+  <div class="hb"><b>ARCHEUS</b><small id="hsub">Espace entreprise</small></div>
+  <button class="ib" id="refresh" aria-label="Actualiser"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5"/></svg></button>
+  <button class="ib" data-v="reglages" aria-label="Réglages"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg></button>
+</header>
+<main id="main"></main>
+<nav class="tb" id="tb" aria-label="Menu">
+  <button data-v="accueil" class="on"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>Accueil</button>
+  <button data-v="factures"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>Factures<i id="bF"></i></button>
+  <button data-v="devis"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></svg>Devis</button>
+  <button data-v="chantiers"><svg viewBox="0 0 24 24"><path d="M3 21h18M5 21V9l7-5 7 5v12"/></svg>Chantiers</button>
+  <button data-v="mails"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14"/><path d="M3 6l9 7 9-7"/></svg>Mails<i id="bM"></i></button>
+</nav>
+<div class="sheet" id="sheet" hidden><div class="sh" id="sh"></div></div>
+<div class="toast" id="toast" role="status"></div>
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@2.38.3/lib/msal-browser.min.js"></script>
+<script src="mobile.js"></script>
+</body>
+</html>
