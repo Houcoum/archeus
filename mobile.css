@@ -95,3 +95,9 @@ label.fich{display:block;margin:0;color:inherit;cursor:pointer}.btn.g.fich{color
 details.rg{margin-top:14px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--iv)}details.rg summary{font-size:14px;cursor:pointer}details.rg[open] summary{margin-bottom:10px}
 .k{cursor:pointer}
 .acts .btn{display:flex;align-items:center;justify-content:center;box-sizing:border-box}
+/* v4 : réserve impôts, agenda mois */
+.bars i.r,.leg i.r{background:repeating-linear-gradient(135deg,rgba(180,83,63,.8) 0 3px,rgba(180,83,63,.45) 3px 6px)}.restxt{color:var(--red);font-weight:500}
+.mg{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;margin:8px 0 4px}.mgh{text-align:center;font-size:11px;color:var(--mute);padding-bottom:2px}
+.mgc{all:unset;display:flex;flex-direction:column;align-items:center;gap:3px;padding:7px 0 6px;border-radius:10px;background:var(--paper);border:1px solid var(--line)}
+.mgc b{font-weight:400;font-size:14px}.mgc span{display:flex;gap:2px;height:5px}.mgc i{width:5px;height:5px;border-radius:50%;background:var(--mute)}.mgc i.ar{background:#7C8C5E}
+.mgc.hors{opacity:.4}.mgc.auj b{color:var(--or);font-weight:500}.mgc.sel{background:var(--or);border-color:var(--or)}.mgc.sel b{color:#fff}.mgc.sel i{background:#fff}

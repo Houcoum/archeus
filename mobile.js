@@ -235,12 +235,15 @@ function blocCA() {
   const sg = S.devis.filter(d => d.statut === 'signe' && d.total && d.total - d.fact > 0.5), totP = sg.reduce((s, d) => s + d.total - d.fact, 0);
   sg.forEach(d => { for (let k = 0; k < N; k++) mois[5 + k].p += (d.total - d.fact) / N; });
   const totF = fs.filter(f => f.total && f.date.startsWith(String(an))).reduce((s, f) => s + f.total, 0), totE = fs.filter(f => f.total && f.col === '03' && f.date.startsWith(String(an))).reduce((s, f) => s + f.total, 0);
-  const max = Math.max(1000, ...mois.map(m => m.f + m.p));
-  return `<div class="ca"><div class="cat">Chiffre d'affaires ${an}</div><div class="big">${eur(totF)}</div><div class="d">dont ${eur(totE)} encaissés${totP ? `<br><b class="prevtxt">+ ${eur(totP)} à facturer</b> sur ${sg.length} devis signé${sg.length > 1 ? 's' : ''}, étalé sur <select id="prevN">${[1, 2, 3, 4, 5, 6].map(n => `<option value="${n}"${n === N ? ' selected' : ''}>${n} mois</option>`).join('')}</select>` : ''}</div>
-    <div class="bars">${mois.map(m => { const hf = m.f / max * 100, he = m.e / max * 100, hp = m.p / max * 100;
-      return `<div class="${m.cur ? 'cur' : ''}"><i class="p" style="height:${hp}%"></i><i class="f" style="height:${hf - he}%"></i><i class="e" style="height:${he}%"></i><span>${m.lib}</span></div>`; }).join('')}</div>
-    <div class="leg"><span><i class="e"></i>Encaissé</span><span><i class="f"></i>Facturé</span>${totP ? '<span><i class="p"></i>Prévu</span>' : ''}</div></div>`;
+  const max = Math.max(1000, ...mois.map(m => m.f + m.p)), RT = reserveTaux(), R = RT / 100, totRes = (totF + totP) * R;
+  return `<div class="ca"><div class="cat">Chiffre d'affaires ${an}</div><div class="big">${eur(totF)}</div><div class="d">dont ${eur(totE)} encaissés${totP ? `<br><b class="prevtxt">+ ${eur(totP)} à facturer</b> sur ${sg.length} devis signé${sg.length > 1 ? 's' : ''}, étalé sur <select id="prevN">${[1, 2, 3, 4, 5, 6].map(n => `<option value="${n}"${n === N ? ' selected' : ''}>${n} mois</option>`).join('')}</select>` : ''}
+    <br><b class="restxt">− ${eur(totRes)} à mettre de côté</b> (impôts et charges, ${String(RT).replace('.', ',')} %), soit ${eur(totF + totP - totRes)} net estimé</div>
+    <div class="bars">${mois.map(m => { const tot = m.f + m.p, res = tot * R; let r = res; const pp = Math.max(0, m.p - r); r = Math.max(0, r - m.p); const fe = Math.max(0, m.f - m.e - r); r = Math.max(0, r - (m.f - m.e)); const ee = Math.max(0, m.e - r), h = v => v / max * 100;
+      return `<div class="${m.cur ? 'cur' : ''}"><i class="r" style="height:${h(res)}%"></i><i class="p" style="height:${h(pp)}%"></i><i class="f" style="height:${h(fe)}%"></i><i class="e" style="height:${h(ee)}%"></i><span>${m.lib}</span></div>`; }).join('')}</div>
+    <div class="leg"><span><i class="e"></i>Encaissé</span><span><i class="f"></i>Facturé</span>${totP ? '<span><i class="p"></i>Prévu</span>' : ''}<span><i class="r"></i>À garder</span></div><div class="d" style="margin-top:6px">Le taux se règle sur le PC (Tableau de bord › régler).</div></div>`;
 }
+// Même réglage que le PC (S.D.reserve) : barème CPS Saint-Barth BNC + formation pro 0,2 % + versement libératoire 2,2 %
+const reserveTaux = () => { const c = Object.assign({ periode: 'p1', cfp: true, vl: true, marge: 0 }, S.D.reserve || {}); return Math.round(({ p1: 4.3, p2: 12.8, p3: 17.1 }[c.periode] + (c.cfp ? 0.2 : 0) + (c.vl ? 2.2 : 0) + (+c.marge || 0)) * 100) / 100; };
 function branchAccueil() { const s = $('prevN'); if (s) s.onchange = () => { LS.set('prevMois', s.value); rendre(); }; }
 
 function zoneTodo() {
@@ -275,7 +278,7 @@ const debutEv = e => new Date(e.start.dateTime || e.start.date + 'T00:00');
 const estAr = e => /archeus/i.test(`${e.summary || ''} ${e.description || ''}`);
 const heure = d => d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 const ligneEv = e => `<button class="it ev ${estAr(e) ? 'ar' : ''}" data-ev="${esc(e.id)}"><div class="evh">${e.start.dateTime ? heure(debutEv(e)) : 'Journée'}</div><div><b>${esc(e.summary || '(sans titre)')}</b>${e.location ? `<small>📍 ${esc(e.location)}</small>` : ''}</div></button>`;
-const jourTitre = d => { const a = new Date(); a.setHours(0, 0, 0, 0); const k = Math.round((d - a) / 864e5); const t = d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }); return k === 0 ? `Aujourd'hui · ${t}` : k === 1 ? `Demain · ${t}` : t.replace(/^./, c => c.toUpperCase()); };
+const jourTitre = d => { const a = new Date(); a.setHours(0, 0, 0, 0); const x = new Date(d); x.setHours(0, 0, 0, 0); const k = Math.round((x - a) / 864e5); const t = d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }); return k === 0 ? `Aujourd'hui · ${t}` : k === 1 ? `Demain · ${t}` : t.replace(/^./, c => c.toUpperCase()); };
 async function lireEv(debut, fin) { return (await gg(`/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${encodeURIComponent(debut.toISOString())}&timeMax=${encodeURIComponent(fin.toISOString())}`)).items || []; }
 async function chargerAgJ() {
   try { const a = new Date(), b = new Date(); b.setHours(0, 0, 0, 0); b.setDate(b.getDate() + 7); S.agJ = await lireEv(a, b); } catch (e) { S.agJ = null; }
@@ -288,11 +291,16 @@ function zoneAgJ() {
   const L = S.agJ.slice(0, 5); if (!L.length) return '<div class="empty">Rien de prévu cette semaine</div>';
   let j = ''; return `<div class="list">${L.map(e => { const t = debutEv(e).toDateString(), h = t !== j ? `<div class="evj">${jourTitre(new Date(t))}</div>` : ''; j = t; return h + ligneEv(e); }).join('')}</div>`;
 }
+// Vue Semaine (lundi -> dimanche, en liste) ou Mois (grille ; on touche un jour pour voir ses rendez-vous)
+const lundiDe = d => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+S.ag.mode = LS.get('agMode') === 'mois' ? 'mois' : 'semaine';
+const allerA = d => { S.ag.debut = S.ag.mode === 'mois' ? new Date(d.getFullYear(), d.getMonth(), 1) : lundiDe(d); S.ag.jour = iso(d); };
+const grilleAg = () => { const g0 = S.ag.mode === 'mois' ? lundiDe(S.ag.debut) : new Date(S.ag.debut), g1 = new Date(g0); g1.setDate(g1.getDate() + (S.ag.mode === 'mois' ? 42 : 7)); return [g0, g1]; };
 async function chargerAgenda() {
-  if (!S.ag.debut) { S.ag.debut = new Date(); S.ag.debut.setHours(0, 0, 0, 0); }
+  if (!S.ag.debut) allerA(new Date());
   if (!gOk()) { S.ag.err = 'google'; rendreAgenda(); return; }
   S.ag.ev = null; rendreAgenda();
-  try { const fin = new Date(S.ag.debut); fin.setDate(fin.getDate() + 14); S.ag.ev = await lireEv(S.ag.debut, fin); S.ag.err = ''; }
+  try { const [g0, fin] = grilleAg(); S.ag.ev = await lireEv(g0, fin); S.ag.err = ''; }
   catch (e) { S.ag.ev = []; S.ag.err = e.message === 'GOOGLE' ? 'google' : e.message; }
   rendreAgenda();
 }
@@ -302,11 +310,21 @@ function rendreAgenda() {
   if (A.err === 'google' || !gOk()) { z.innerHTML = tete + blocG(gLie() ? 'La connexion Google a expiré (elle dure une heure).' : 'Connectez votre compte Google : l\'agenda affiché est votre Google Agenda perso.'); return; }
   if (A.err) { z.innerHTML = tete + `<div class="empty">${esc(A.err)}</div>`; return; }
   if (!A.ev) { z.innerHTML = tete + '<p class="sub">Chargement…</p>'; return; }
-  const fin = new Date(A.debut); fin.setDate(fin.getDate() + 13);
-  const jours = Array.from({ length: 14 }, (_, i) => { const d = new Date(A.debut); d.setDate(d.getDate() + i); return d; });
-  z.innerHTML = tete + `<div class="agnav"><button class="btn" data-agn="-14">‹</button><span>${A.debut.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} – ${fin.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })}</span><button class="btn" data-agn="0">Aujourd'hui</button><button class="btn" data-agn="14">›</button></div>
-  ${jours.map(d => { const evs = A.ev.filter(e => debutEv(e).toDateString() === d.toDateString());
-    return `<div class="sec"><h3>${jourTitre(d)}</h3><button class="lnk" data-rdv="${iso(d)}">+ Ajouter</button></div>${evs.length ? `<div class="list">${evs.map(ligneEv).join('')}</div>` : ''}`; }).join('')}`;
+  const seg = `<div class="seg"><button class="${A.mode === 'semaine' ? 'on' : ''}" data-agm="semaine">Semaine</button><button class="${A.mode === 'mois' ? 'on' : ''}" data-agm="mois">Mois</button></div>`;
+  const jourListe = d => { const evs = A.ev.filter(e => debutEv(e).toDateString() === d.toDateString());
+    return `<div class="sec"><h3>${jourTitre(d)}</h3><button class="lnk" data-rdv="${iso(d)}">+ Ajouter</button></div>${evs.length ? `<div class="list">${evs.map(ligneEv).join('')}</div>` : ''}`; };
+  if (A.mode === 'mois') {
+    const [g0] = grilleAg(), m = A.debut.getMonth(), auj = AUJ(); if (!A.jour || new Date(A.jour + 'T12:00').getMonth() !== m) A.jour = iso(new Date(A.debut));
+    z.innerHTML = tete + seg + `<div class="agnav"><button class="btn" data-agn="-1">‹</button><span>${A.debut.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }).replace(/^./, c => c.toUpperCase())}</span><button class="btn" data-agn="0">Aujourd'hui</button><button class="btn" data-agn="1">›</button></div>
+    <div class="mg">${['L', 'M', 'M', 'J', 'V', 'S', 'D'].map(j => `<span class="mgh">${j}</span>`).join('')}${Array.from({ length: 42 }, (_, i) => { const d = new Date(g0); d.setDate(d.getDate() + i); const k = iso(d), evs = A.ev.filter(e => debutEv(e).toDateString() === d.toDateString());
+      return `<button class="mgc ${d.getMonth() !== m ? 'hors' : ''} ${k === auj ? 'auj' : ''} ${k === A.jour ? 'sel' : ''}" data-agj="${k}"><b>${d.getDate()}</b><span>${evs.slice(0, 3).map(e => `<i class="${estAr(e) ? 'ar' : ''}"></i>`).join('')}</span></button>`; }).join('')}</div>
+    ${jourListe(new Date(A.jour + 'T12:00'))}`;
+    return;
+  }
+  const fin = new Date(A.debut); fin.setDate(fin.getDate() + 6);
+  const jours = Array.from({ length: 7 }, (_, i) => { const d = new Date(A.debut); d.setDate(d.getDate() + i); return d; });
+  z.innerHTML = tete + seg + `<div class="agnav"><button class="btn" data-agn="-1">‹</button><span>${A.debut.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} – ${fin.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })}</span><button class="btn" data-agn="0">Aujourd'hui</button><button class="btn" data-agn="1">›</button></div>
+  ${jours.map(jourListe).join('')}`;
 }
 function formRdv(ev, jour) {
   const s = ev ? debutEv(ev) : null, f = ev ? new Date(ev.end.dateTime || ev.end.date + 'T00:00') : null, hm = d => d.toTimeString().slice(0, 5);
@@ -598,7 +616,7 @@ function ecranReglages(premier) {
 
 // ---------- Événements ----------
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-v],[data-con],[data-gcon],[data-mv],[data-env],[data-envd],[data-ss],[data-react],[data-devf],[data-ch],[data-xdir],[data-xup],[data-xnew],[data-close],[data-t],[data-tl],[data-dos],[data-mtab],[data-gtab],[data-mc],[data-nouv],[data-mail],[data-rep],[data-pj],[data-ev],[data-rdv],[data-agn]'); if (!b) return;
+  const b = e.target.closest('[data-v],[data-con],[data-gcon],[data-mv],[data-env],[data-envd],[data-ss],[data-react],[data-devf],[data-ch],[data-xdir],[data-xup],[data-xnew],[data-close],[data-t],[data-tl],[data-dos],[data-mtab],[data-gtab],[data-mc],[data-nouv],[data-mail],[data-rep],[data-pj],[data-ev],[data-rdv],[data-agn],[data-agm],[data-agj]'); if (!b) return;
   const d = b.dataset;
   try {
     if (d.close) fermer();
@@ -627,7 +645,9 @@ document.addEventListener('click', async e => {
     else if (d.rep) { b.disabled = true; b.textContent = 'Envoi…'; try { await repondrePro(d.rep, $('rep').value); fermer(); toast('Réponse envoyée'); } catch (er) { b.disabled = false; b.textContent = 'Réessayer'; throw er; } }
     else if (d.ev) { const ev = trouverEv(d.ev); if (ev) formRdv(ev); }
     else if (d.rdv !== undefined) { if (!gOk()) { toast('Connectez d\'abord Google', true); return; } formRdv(null, d.rdv); }
-    else if (d.agn) { const n = +d.agn; if (!n) { S.ag.debut = new Date(); S.ag.debut.setHours(0, 0, 0, 0); } else S.ag.debut.setDate(S.ag.debut.getDate() + n); chargerAgenda(); }
+    else if (d.agn) { const n = +d.agn, A = S.ag; if (!n) allerA(new Date()); else if (A.mode === 'mois') { A.debut = new Date(A.debut.getFullYear(), A.debut.getMonth() + n, 1); A.jour = null; } else A.debut.setDate(A.debut.getDate() + 7 * n); chargerAgenda(); }
+    else if (d.agm) { const A = S.ag, auj = new Date(); let ref = A.jour ? new Date(A.jour + 'T12:00') : auj; if (A.mode === 'semaine') { const [g0, g1] = grilleAg(); ref = auj >= g0 && auj < g1 ? auj : new Date(A.debut.getTime() + 3 * 864e5); } A.mode = d.agm; LS.set('agMode', d.agm); allerA(ref); chargerAgenda(); }
+    else if (d.agj) { S.ag.jour = d.agj; rendreAgenda(); }
   } catch (er) { erreur(er); }
 });
 document.addEventListener('change', e => {
