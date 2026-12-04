@@ -509,7 +509,7 @@ function enteteLu(sujet, nom, adr, date, dest) {
 }
 function htmlGmail(p) { const tous = []; (function f(x) { if (!x) return; tous.push(x); (x.parts || []).forEach(f); })(p); const h = tous.find(x => x.mimeType === 'text/html' && x.body && x.body.data); return h ? b64urlTxt(h.body.data) : ''; }
 const CSS_LU = `<base target="_blank"><style>html,body{margin:0;padding:0;background:#fff}body{font:15px/1.6 -apple-system,Roboto,'Segoe UI',Arial,sans-serif;color:#1E1B17;overflow-wrap:anywhere;word-break:break-word;padding:16px 16px 18px}
-img{max-width:100%!important;height:auto!important}table{max-width:100%!important}table[width],td[width]{width:auto!important}pre{white-space:pre-wrap}a{color:#9C7F50}
+body *:not(pre):not(code){font-family:inherit!important}img{max-width:100%!important;height:auto!important}table{max-width:100%!important}table[width],td[width]{width:auto!important}pre{white-space:pre-wrap}a{color:#9C7F50}
 blockquote{margin:0 0 0 4px;padding-left:12px;border-left:2px solid #E2D8C6;color:#6E665A}p{margin:0 0 .7em}#hist{display:none;margin-top:18px;padding-top:14px;border-top:1px solid #E2D8C6;color:#6E665A;font-size:14px}#hist.on{display:block}</style>`;
 // Corps du mail : le vrai rendu HTML dans un cadre isolé (aucun script ne s'exécute), l'historique replié.
 function corpsLu(html, texte, cids) {
