@@ -52,8 +52,8 @@ async function reconnexion(k, acc, scopes) {
   redirMs = pca.acquireTokenRedirect({ scopes, account: acc, loginHint: acc.username, state: k }).catch(() => { redirMs = null; });
   throw new Error('Redirection…');
 }
-async function g(k, methode, url, corps, brut) {
-  const r = await fetch('https://graph.microsoft.com/v1.0' + url, { method: methode, headers: { Authorization: 'Bearer ' + await jeton(k), ...(corps !== undefined && !brut ? { 'Content-Type': 'application/json' } : {}), Prefer: 'outlook.body-content-type="text"' }, body: corps === undefined ? undefined : brut ? corps : JSON.stringify(corps) });
+async function g(k, methode, url, corps, brut, html) {
+  const r = await fetch('https://graph.microsoft.com/v1.0' + url, { method: methode, headers: { Authorization: 'Bearer ' + await jeton(k), ...(corps !== undefined && !brut ? { 'Content-Type': 'application/json' } : {}), Prefer: `outlook.body-content-type="${html ? 'html' : 'text'}"` }, body: corps === undefined ? undefined : brut ? corps : JSON.stringify(corps) });
   if (r.status === 204 || r.status === 202) return null;
   const t = await r.text(); let j = null; try { j = t ? JSON.parse(t) : null; } catch { j = t; }
   if (!r.ok) throw new Error((j && j.error && j.error.message) || 'Microsoft : erreur ' + r.status);
@@ -475,7 +475,9 @@ async function ouvrirMails() {
   if (!compte('cP')) { z.innerHTML = enteteMails() + `<div class="empty">Connectez votre compte pro pour lire vos mails.<br><br><button class="btn g" data-con="cP">Connecter le compte pro</button></div>`; return; }
   try {
     if (!S.mail.dossiers.length) { const r = await g('cP', 'GET', '/me/mailFolders?$top=100&$select=id,displayName,unreadItemCount,childFolderCount'); const out = [];
-      for (const f of r.value) { out.push(f); if (f.childFolderCount) (await g('cP', 'GET', `/me/mailFolders/${f.id}/childFolders?$top=100&$select=id,displayName,unreadItemCount`)).value.forEach(c => out.push({ ...c, sub: true })); }
+      // tous les niveaux de sous-dossiers (ex. Boîte de réception › GESTION › Assurances), comme sur le PC
+      const desc = async (L, niv) => { for (const f of L) { out.push({ ...f, sub: niv }); if (f.childFolderCount && niv < 4) await desc((await g('cP', 'GET', `/me/mailFolders/${f.id}/childFolders?$top=100&$select=id,displayName,unreadItemCount,childFolderCount`)).value, niv + 1); } };
+      await desc(r.value, 0);
       const inbox = await g('cP', 'GET', '/me/mailFolders/inbox?$select=id'); S.mail.inbox = inbox.id;
       out.sort((a, b) => (b.id === inbox.id) - (a.id === inbox.id)); S.mail.dossiers = out; S.mail.dossier = S.mail.dossier || inbox.id;
       const n = (out.find(x => x.id === inbox.id) || {}).unreadItemCount || 0; $('bM').textContent = n || ''; }
@@ -486,34 +488,110 @@ async function ouvrirMails() {
   } catch (e) { if (!/Redirection/.test(e.message)) z.innerHTML = enteteMails() + `<div class="empty">${esc(e.message)}</div>`; }
 }
 const enteteMails = () => `<div class="aghd"><h1>Mails</h1><button class="btn g" data-nouv="1">✉ Nouveau</button></div><div class="seg"><button class="${S.mail.compte === 'pro' ? 'on' : ''}" data-mc="pro">Pro</button><button class="${S.mail.compte === 'perso' ? 'on' : ''}" data-mc="perso">Perso (Gmail)</button></div>`;
-const ligneMail = (id, de, sujet, apercu, date, lu, pj) => `<button class="it" data-mail="${esc(id)}"><div style="flex:1;overflow:hidden"><b style="${lu ? 'font-weight:400' : ''}">${lu ? '' : '<span class="dot y" style="margin-right:6px"></span>'}${esc(de)}</b><small style="color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(sujet || '(sans objet)')}</small><small style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(apercu || '')}</small></div><div class="r" style="font-size:11px;color:var(--mute)">${pj ? '📎<br>' : ''}${date.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}</div></button>`;
+const ligneMail = (id, de, sujet, apercu, date, lu, pj) => `<div class="sw" data-sw="${esc(id)}"><div class="swb"><span>${S.mail.compte === 'perso' ? 'Archiver' : 'Ranger'}</span><span>Corbeille</span></div><button class="it" data-mail="${esc(id)}"><div style="flex:1;overflow:hidden"><b style="${lu ? 'font-weight:400' : ''}">${lu ? '' : '<span class="dot y" style="margin-right:6px"></span>'}${esc(de)}</b><small style="color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(sujet || '(sans objet)')}</small><small style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(apercu || '')}</small></div><div class="r" style="font-size:11px;color:var(--mute)">${pj ? '📎<br>' : ''}${date.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}</div></button></div>`;
 function rendreMails() {
   const z = $('mz'); if (!z) return; const M = S.mail;
-  z.innerHTML = enteteMails() + `<div class="chips">${M.dossiers.map(f => `<button class="${f.id === M.dossier ? 'on' : ''}" data-dos="${f.id}">${f.sub ? '› ' : ''}${esc(f.displayName)}${f.unreadItemCount ? ` (${f.unreadItemCount})` : ''}</button>`).join('')}</div>
+  z.innerHTML = enteteMails() + `<div class="chips">${M.dossiers.map(f => `<button class="${f.id === M.dossier ? 'on' : ''}" data-dos="${f.id}">${f.sub ? '› '.repeat(f.sub) : ''}${esc(f.displayName)}${f.unreadItemCount ? ` (${f.unreadItemCount})` : ''}</button>`).join('')}</div>
   ${M.dossier === M.inbox ? `<div class="otabs"><button class="${M.onglet === 'focused' ? 'on' : ''}" data-mtab="focused">Prioritaire</button><button class="${M.onglet === 'other' ? 'on' : ''}" data-mtab="other">Autres</button></div>` : ''}
   <div class="list">${M.liste.length ? M.liste.map(m => ligneMail(m.id, m.from ? m.from.emailAddress.name || m.from.emailAddress.address : '', m.subject, m.bodyPreview, new Date(m.receivedDateTime), m.isRead, m.hasAttachments)).join('') : '<div class="empty" style="border:0">Aucun mail</div>'}</div>`;
 }
+// ---------- Lecture d'un mail (mise en page commune pro / Gmail) ----------
+const COUL_AV = ['#9C7F50', '#7C8C5E', '#B4533F', '#5E6F8C', '#8C5E7C', '#C98A2B'];
+const initiales = s => String(s).replace(/[^\p{L}\s]/gu, ' ').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '?';
+const taille = o => !o ? '' : o < 1048576 ? Math.max(1, Math.round(o / 1024)) + ' Ko' : (o / 1048576).toFixed(1).replace('.', ',') + ' Mo';
+const iconePj = n => { const e = (String(n).split('.').pop() || '').toLowerCase(); const t = e === 'pdf' ? 'PDF' : /^(jpe?g|png|heic|gif|webp)$/.test(e) ? 'IMG' : /^(dwg|dxf)$/.test(e) ? 'DWG' : /^(xlsx?|csv)$/.test(e) ? 'XLS' : /^docx?$/.test(e) ? 'DOC' : (e.slice(0, 3).toUpperCase() || 'FIC'); return `<i class="pjx ${t.toLowerCase()}">${t}</i>`; };
+function enteteLu(sujet, nom, adr, date, dest) {
+  const n = nom || adr || '?', c = COUL_AV[[...(adr || n)].reduce((s, ch) => s + ch.charCodeAt(0), 0) % COUL_AV.length];
+  const h = date.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }), quand = new Date().toDateString() === date.toDateString() ? h : `${date.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} · ${h}`;
+  return `<div class="lu"><h2 class="lus">${esc(sujet || '(sans objet)')}</h2>
+    <div class="lue"><span class="av" style="background:${c}">${esc(initiales(n))}</span><div class="lun"><b>${esc(n)}</b>${adr && adr !== n ? `<small>${esc(adr)}</small>` : ''}</div><time>${quand}</time></div>
+    ${dest.length ? `<div class="lua">À ${esc(dest.slice(0, 3).join(', '))}${dest.length > 3 ? ` et ${dest.length - 3} autre${dest.length > 4 ? 's' : ''}` : ''}</div>` : ''}</div>`;
+}
+function htmlGmail(p) { const tous = []; (function f(x) { if (!x) return; tous.push(x); (x.parts || []).forEach(f); })(p); const h = tous.find(x => x.mimeType === 'text/html' && x.body && x.body.data); return h ? b64urlTxt(h.body.data) : ''; }
+const CSS_LU = `<base target="_blank"><style>html,body{margin:0;padding:0;background:#fff}body{font:15px/1.6 -apple-system,Roboto,'Segoe UI',Arial,sans-serif;color:#1E1B17;overflow-wrap:anywhere;word-break:break-word;padding:16px 16px 18px}
+img{max-width:100%!important;height:auto!important}table{max-width:100%!important}table[width],td[width]{width:auto!important}pre{white-space:pre-wrap}a{color:#9C7F50}
+blockquote{margin:0 0 0 4px;padding-left:12px;border-left:2px solid #E2D8C6;color:#6E665A}p{margin:0 0 .7em}#hist{display:none;margin-top:18px;padding-top:14px;border-top:1px solid #E2D8C6;color:#6E665A;font-size:14px}#hist.on{display:block}</style>`;
+// Corps du mail : le vrai rendu HTML dans un cadre isolé (aucun script ne s'exécute), l'historique replié.
+function corpsLu(html, texte, cids) {
+  if (!html) {
+    const lien = s => s.replace(/https?:\/\/[^\s<]+/g, u => `<a href="${u}" target="_blank" rel="noopener">${u.length > 46 ? u.slice(0, 43) + '…' : u}</a>`);
+    const k = texte.search(/\n[ \t]*(De ?: .+\n[ \t]*(Envoy|Date)|From: .+\n[ \t]*(Sent|Date)|-{3,}\s*(Original|Message d)|Le .{5,90} a écrit ?:|On .{5,90} wrote:)/i);
+    return k > 20 ? `<div class="lub"><div class="body">${lien(esc(texte.slice(0, k).trim()))}<div class="histT" id="histT">${lien(esc(texte.slice(k).trim()))}</div></div></div><button class="hist" id="histB">··· Afficher l'historique</button>`
+      : `<div class="lub"><div class="body">${lien(esc(texte.trim()))}</div></div>`;
+  }
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  doc.querySelectorAll('script,iframe,object,embed,form,base,meta,link').forEach(x => x.remove());
+  doc.querySelectorAll('img[src^="cid:"]').forEach(i => { const c = cids[i.getAttribute('src').slice(4)]; if (c) i.src = c; else i.remove(); });
+  let hist = false; const mk = doc.querySelector('#divRplyFwdMsg, #appendonsend, .gmail_quote, blockquote[type="cite"], #mail-editor-reference-message-container, .moz-cite-prefix, .yahoo_quoted');
+  if (mk) { let n = mk; if (n.previousElementSibling && n.previousElementSibling.tagName === 'HR') n = n.previousElementSibling;
+    const r = doc.createRange(); r.setStart(doc.body, 0); r.setEndBefore(n);
+    if (r.toString().trim().length > 3) { const box = doc.createElement('div'); box.id = 'hist'; let cur = n, premier = true;
+      // déplace le marqueur et tout ce qui suit, niveau par niveau jusqu'au corps
+      while (cur && cur !== doc.body) { const parent = cur.parentElement, suite = []; for (let y = premier ? cur : cur.nextSibling; y; y = y.nextSibling) suite.push(y); suite.forEach(z => box.appendChild(z)); premier = false; cur = parent; }
+      doc.body.appendChild(box); hist = true; } }
+  const styles = [...doc.head.querySelectorAll('style')].map(s => s.outerHTML).join('');
+  return `<div class="lub"><iframe class="mframe" title="Contenu du mail" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcdoc="${esc(`<!DOCTYPE html><html><head><meta charset="utf-8">${styles}${CSS_LU}</head><body>${doc.body.innerHTML}</body></html>`)}"></iframe></div>${hist ? `<button class="hist" id="histB">··· Afficher l'historique</button>` : ''}`;
+}
+function brancherLu() {
+  document.querySelectorAll('[data-luo]').forEach(b => b.onclick = () => { const z = $(b.dataset.luo), ouvrir = z.hidden;
+    document.querySelectorAll('.luz').forEach(x => x.hidden = true); document.querySelectorAll('[data-luo]').forEach(x => x.classList.remove('on'));
+    if (ouvrir) { z.hidden = false; b.classList.add('on'); z.scrollIntoView({ behavior: 'smooth', block: 'start' }); const t = z.querySelector('textarea'); if (t) { t.focus({ preventScroll: true }); t.setSelectionRange(9, 9); } } });
+  const f = document.querySelector('.mframe');
+  if (f) { const ajuster = () => { try { f.style.height = f.contentDocument.documentElement.scrollHeight + 'px'; } catch {} };
+    f.onload = () => { ajuster(); try { new ResizeObserver(ajuster).observe(f.contentDocument.body); f.contentDocument.querySelectorAll('img').forEach(i => i.addEventListener('load', ajuster)); } catch {} }; }
+  const h = $('histB'); if (h) h.onclick = () => { const x = f ? f.contentDocument.getElementById('hist') : $('histT'); if (!x) return; const on = x.classList.toggle('on'); h.textContent = on ? "Masquer l'historique" : "··· Afficher l'historique"; };
+}
+
+// ---------- Balayage dans la liste : vers la droite = ranger (pro) / archiver (Gmail), vers la gauche = corbeille ----------
+let SW = null, swFin = 0;
+document.addEventListener('touchstart', e => { const s = e.target.closest('.sw'); if (!s || e.touches.length > 1) return; SW = { s, x: e.touches[0].clientX, y: e.touches[0].clientY, dx: 0, h: null }; }, { passive: true });
+document.addEventListener('touchmove', e => { if (!SW) return; const t = e.touches[0], dx = t.clientX - SW.x, dy = t.clientY - SW.y;
+  if (SW.h === null) { if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return; SW.h = Math.abs(dx) > Math.abs(dy) * 1.3; if (SW.h) SW.s.classList.add('drag'); }
+  if (!SW.h) return; e.preventDefault(); SW.dx = dx; SW.s.querySelector('.it').style.transform = `translateX(${dx}px)`;
+  SW.s.classList.toggle('g', dx < 0); SW.s.classList.toggle('pret', Math.abs(dx) > SW.s.offsetWidth * .3); }, { passive: false });
+document.addEventListener('touchend', () => { if (!SW) return; const { s, dx, h } = SW; SW = null; if (!h) return; swFin = Date.now(); s.classList.remove('drag', 'pret');
+  const it = s.querySelector('.it'), w = s.offsetWidth; if (Math.abs(dx) < w * .3) { it.style.transform = ''; return; }
+  if (dx < 0) { it.style.transform = `translateX(-${w}px)`; actionSw(s.dataset.sw, 'sup', s); } else { it.style.transform = ''; actionSw(s.dataset.sw, 'ranger', s); } });
+async function actionSw(id, a, s) {
+  const pro = S.mail.compte !== 'perso';
+  const retirer = () => { s.style.height = s.offsetHeight + 'px'; requestAnimationFrame(() => s.classList.add('out'));
+    setTimeout(() => { if (pro) { S.mail.liste = S.mail.liste.filter(m => m.id !== id); rendreMails(); } else { S.gm.liste = S.gm.liste.filter(m => m.id !== id); rendreGmail(); } }, 230); };
+  try {
+    if (a === 'sup') { if (pro) await g('cP', 'POST', `/me/messages/${id}/move`, { destinationId: 'deleteditems' }); else await gg(`/gmail/v1/users/me/messages/${id}/trash`, 'POST'); toast('Mis à la corbeille'); retirer(); return; }
+    if (!pro) { await gg(`/gmail/v1/users/me/messages/${id}/modify`, 'POST', { removeLabelIds: ['INBOX'] }); toast('Archivé'); retirer(); return; }
+    const L = [{ id: 'archive', displayName: 'Archive', sub: 0 }, ...S.mail.dossiers.filter(f => f.id !== S.mail.dossier && !/^archives?$/i.test(f.displayName))];
+    sheet(`<h2>Ranger le mail</h2><div class="list">${L.map(f => `<button class="it" data-swd="${f.id}" data-nom="${esc(f.displayName)}" style="padding-left:${14 + (f.sub || 0) * 18}px">${f.sub ? '<span class="sub0">└</span>' : ''}<b style="font-weight:${f.sub ? 400 : 500}">${esc(f.displayName)}</b></button>`).join('')}</div><div class="acts"><button class="btn w" data-close="1">Annuler</button></div>`);
+    document.querySelectorAll('[data-swd]').forEach(b => b.onclick = async () => { b.disabled = true; try { await g('cP', 'POST', `/me/messages/${id}/move`, { destinationId: b.dataset.swd }); fermer(); toast(`Rangé dans ${b.dataset.nom}`); retirer(); } catch (e) { b.disabled = false; erreur(e); } });
+  } catch (e) { s.querySelector('.it').style.transform = ''; erreur(e); }
+}
+
 async function lireMail(id) {
   if (S.mail.compte === 'perso') return lireGmail(id);
   sheet('<p class="sub">Chargement…</p>');
-  try { const [d, pj] = await Promise.all([g('cP', 'GET', `/me/messages/${id}?$select=id,subject,from,toRecipients,receivedDateTime,body,isRead`), g('cP', 'GET', `/me/messages/${id}/attachments?$select=id,name,size,isInline`)]);
+  try { const [d, pj] = await Promise.all([g('cP', 'GET', `/me/messages/${id}?$select=id,subject,from,toRecipients,ccRecipients,receivedDateTime,body,isRead`, undefined, false, true), g('cP', 'GET', `/me/messages/${id}/attachments?$select=id,name,size,isInline`)]);
+    // images intégrées (signatures, logos) : remplacées par leur contenu
+    const cids = {}; await Promise.all(pj.value.filter(a => a.isInline).slice(0, 8).map(a => g('cP', 'GET', `/me/messages/${id}/attachments/${a.id}`).then(x => { if (x.contentId && x.contentBytes) cids[x.contentId.replace(/^<|>$/g, '')] = `data:${x.contentType || 'image/png'};base64,${x.contentBytes}`; }).catch(() => {})));
     if (!d.isRead) g('cP', 'PATCH', `/me/messages/${id}`, { isRead: true }).catch(() => {});
     const li = S.mail.liste.find(m => m.id === id); if (li) li.isRead = true;
     const P = pj.value.filter(a => !a.isInline), deA = d.from ? d.from.emailAddress.address : '';
     const devine = (() => { const n = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(), t = n(`${d.subject} ${P.map(a => a.name).join(' ')}`);
       const c = S.ch.find(c => nomCh(c).t.split(/[\s_-]+/).filter(w => w.length > 3).some(w => t.includes(n(w)))); return c ? c.id : ''; })();
-    sheet(`<h2 style="font-size:22px">${esc(d.subject || '(sans objet)')}</h2><div class="who">${esc(d.from ? `${d.from.emailAddress.name || ''} <${deA}>` : '')} · ${new Date(d.receivedDateTime).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</div>
-      <div class="body">${esc(d.body ? d.body.content : '')}</div>
-      ${P.length ? `<div class="pjs">${P.map(a => `<button class="pj" data-pj="${a.id}" data-nom="${esc(a.name)}">📎 ${esc(a.name)}</button>`).join('')}</div>` : ''}
-      <details class="rg"><summary>📁 Ranger dans un chantier</summary>
+    const dest = [...(d.toRecipients || []), ...(d.ccRecipients || [])].map(r => r.emailAddress.name || r.emailAddress.address);
+    sheet(enteteLu(d.subject, d.from ? d.from.emailAddress.name : '', deA, new Date(d.receivedDateTime), dest)
+      + (P.length ? `<div class="pjs">${P.map(a => `<button class="pj" data-pj="${a.id}" data-nom="${esc(a.name)}">${iconePj(a.name)}<span>${esc(a.name)}</span><small>${taille(a.size)}</small></button>`).join('')}</div>` : '')
+      + corpsLu(d.body && d.body.contentType === 'html' ? d.body.content : '', d.body ? d.body.content : '', cids) + `
+      <div class="lbar"><button class="btn g" data-luo="repz">↩ Répondre</button><button class="btn" data-luo="outz">📁 Ranger</button><button class="btn" data-close="1">Fermer</button></div>
+      <div id="repz" class="luz" hidden><label>Réponse à ${esc(d.from ? d.from.emailAddress.name || deA : '')}<textarea id="rep">Bonjour,\n\n\n\nBien cordialement,</textarea></label><p class="sub" style="margin-top:-6px">✒️ Signature Archeus ajoutée automatiquement.</p>
+        <button class="btn g" style="width:100%" data-rep="${id}">Envoyer la réponse</button></div>
+      <div id="outz" class="luz" hidden>
+      <details class="rg" open><summary>📁 Ranger dans un chantier</summary>
         <label>Chantier<select id="rgCh"><option value="">Choisir…</option>${S.ch.map(c => `<option value="${c.id}" ${c.id === devine ? 'selected' : ''}>${esc(nomCh(c).t)}</option>`).join('')}</select></label>
         <label>Pièces jointes dans<select id="rgSd"><option value="">—</option></select></label>
         ${P.map((a, i) => `<label class="cbx"><input type="checkbox" class="rgPj" value="${i}" checked> ${esc(a.name)}</label>`).join('')}
         <label class="cbx"><input type="checkbox" id="rgEml" checked> Le mail lui-même (dans 08 Échanges)</label>
         <button class="btn g" id="rgGo" style="width:100%;box-sizing:border-box">Ranger</button></details>
-      <label style="margin-top:16px">Déplacer dans Outlook<select id="mv">${S.mail.dossiers.map(f => `<option value="${f.id}" ${f.id === S.mail.dossier ? 'selected' : ''}>${f.sub ? '— ' : ''}${esc(f.displayName)}</option>`).join('')}</select></label>
-      <label>Réponse<textarea id="rep">Bonjour,\n\n\n\nBien cordialement,</textarea></label><p class="sub" style="margin-top:-6px">✒️ Signature Archeus ajoutée automatiquement.</p>
-      <div class="acts"><button class="btn" data-close="1">Fermer</button><button class="btn g w" data-rep="${id}">Envoyer la réponse</button></div>`);
+      <label style="margin-top:16px">Déplacer dans Outlook<select id="mv">${S.mail.dossiers.map(f => `<option value="${f.id}" ${f.id === S.mail.dossier ? 'selected' : ''}>${f.sub ? '\u00a0\u00a0'.repeat(f.sub) + '— ' : ''}${esc(f.displayName)}</option>`).join('')}</select></label></div>`);
+    brancherLu();
     $('mv').onchange = async () => { try { await g('cP', 'POST', `/me/messages/${id}/move`, { destinationId: $('mv').value }); fermer(); toast('Mail déplacé, aussi dans Outlook'); S.mail.liste = S.mail.liste.filter(m => m.id !== id); rendreMails(); } catch (e) { erreur(e); } };
     const sd = async () => { const v = $('rgCh').value; $('rgSd').innerHTML = '<option value="">—</option>'; if (!v) return;
       const L = (await enfantsId(v)).filter(x => x.folder).sort((a, b) => a.name.localeCompare(b.name));
@@ -593,12 +671,14 @@ async function lireGmail(id) {
   try { const m = await gg(`/gmail/v1/users/me/messages/${id}?format=full`); S.mail.lu = id;
     if ((m.labelIds || []).includes('UNREAD')) { gg(`/gmail/v1/users/me/messages/${id}/modify`, 'POST', { removeLabelIds: ['UNREAD'] }).catch(() => {}); const li = S.gm.liste.find(x => x.id === id); if (li) li.labelIds = li.labelIds.filter(l => l !== 'UNREAD'); }
     const pjs = []; (function f(x) { if (!x) return; if (x.filename && x.body && x.body.attachmentId) pjs.push(x); (x.parts || []).forEach(f); })(m.payload);
-    sheet(`<h2 style="font-size:22px">${esc(hdr(m, 'Subject') || '(sans objet)')}</h2><div class="who">${esc(hdr(m, 'From'))} · ${new Date(+m.internalDate).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</div>
-      <div class="body">${esc(texteGmail(m.payload))}</div>
-      ${pjs.length ? `<div class="pjs">${pjs.map(x => `<button class="pj" data-pj="${esc(x.body.attachmentId)}" data-nom="${esc(x.filename)}" data-type="${esc(x.mimeType)}">📎 ${esc(x.filename)}</button>`).join('')}</div>` : ''}
-      <label style="margin-top:16px">Réponse<textarea id="rep">Bonjour,\n\n\n\nBien cordialement,\nNathan</textarea></label>
-      <div class="acts"><button class="btn g w" id="gRep">Envoyer la réponse</button></div>
-      <div class="acts"><button class="btn w" id="gArch">Archiver</button><button class="btn rouge w" id="gSup">Corbeille</button><button class="btn" data-close="1">Fermer</button></div>`);
+    const fr = hdr(m, 'From'), frA = (fr.match(/<([^>]+)>/) || [, fr])[1], dest = [hdr(m, 'To'), hdr(m, 'Cc')].filter(Boolean).join(', ').split(/,\s*(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(nomDe).filter(Boolean);
+    sheet(enteteLu(hdr(m, 'Subject'), nomDe(fr), frA, new Date(+m.internalDate), dest)
+      + (pjs.length ? `<div class="pjs">${pjs.map(x => `<button class="pj" data-pj="${esc(x.body.attachmentId)}" data-nom="${esc(x.filename)}" data-type="${esc(x.mimeType)}">${iconePj(x.filename)}<span>${esc(x.filename)}</span><small>${taille(x.body.size)}</small></button>`).join('')}</div>` : '')
+      + corpsLu(htmlGmail(m.payload), texteGmail(m.payload), {}) + `
+      <div class="lbar"><button class="btn g" data-luo="repz">↩ Répondre</button><button class="btn" id="gArch">Archiver</button><button class="btn rouge" id="gSup" aria-label="Corbeille">🗑</button><button class="btn" data-close="1">Fermer</button></div>
+      <div id="repz" class="luz" hidden><label>Réponse à ${esc(nomDe(fr))}<textarea id="rep">Bonjour,\n\n\n\nBien cordialement,\nNathan</textarea></label>
+        <button class="btn g" style="width:100%" id="gRep">Envoyer la réponse</button></div>`);
+    brancherLu();
     const retirer = () => { S.gm.liste = S.gm.liste.filter(x => x.id !== id); fermer(); rendreGmail(); };
     $('gArch').onclick = async () => { try { await gg(`/gmail/v1/users/me/messages/${id}/modify`, 'POST', { removeLabelIds: ['INBOX'] }); toast('Archivé'); retirer(); } catch (e) { erreur(e); } };
     $('gSup').onclick = async () => { try { await gg(`/gmail/v1/users/me/messages/${id}/trash`, 'POST'); toast('Mis à la corbeille'); retirer(); } catch (e) { erreur(e); } };
@@ -653,7 +733,7 @@ document.addEventListener('click', async e => {
     else if (d.mtab) { S.mail.onglet = d.mtab; ouvrirMails(); }
     else if (d.gtab) { S.gm.onglet = d.gtab; rendreGmail(); }
     else if (d.nouv) formNouveau();
-    else if (d.mail) { S.mail.lu = d.mail; lireMail(d.mail); }
+    else if (d.mail) { if (Date.now() - swFin < 450) return; S.mail.lu = d.mail; lireMail(d.mail); }
     else if (d.pj) ouvrirPj(b);
     else if (d.rep) { b.disabled = true; b.textContent = 'Envoi…'; try { await repondrePro(d.rep, $('rep').value); fermer(); toast('Réponse envoyée'); } catch (er) { b.disabled = false; b.textContent = 'Réessayer'; throw er; } }
     else if (d.ev) { const ev = trouverEv(d.ev); if (ev) formRdv(ev); }
