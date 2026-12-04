@@ -20,6 +20,7 @@
 <main id="main"></main>
 <nav class="tb" id="tb" aria-label="Menu">
   <button data-v="accueil" class="on"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9"/><rect x="14" y="3" width="7" height="5"/><rect x="14" y="12" width="7" height="9"/><rect x="3" y="16" width="7" height="5"/></svg>Accueil</button>
+  <button data-v="agenda"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>Agenda</button>
   <button data-v="factures"><svg viewBox="0 0 24 24"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/></svg>Factures<i id="bF"></i></button>
   <button data-v="devis"><svg viewBox="0 0 24 24"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></svg>Devis</button>
   <button data-v="chantiers"><svg viewBox="0 0 24 24"><path d="M3 21h18M5 21V9l7-5 7 5v12"/></svg>Chantiers</button>
@@ -28,6 +29,7 @@
 <div class="sheet" id="sheet" hidden><div class="sh" id="sh"></div></div>
 <div class="toast" id="toast" role="status"></div>
 <script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@2.38.3/lib/msal-browser.min.js"></script>
+<script src="https://accounts.google.com/gsi/client" async></script>
 <script src="mobile.js"></script>
 </body>
 </html>

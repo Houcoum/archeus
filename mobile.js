@@ -1,24 +1,33 @@
-// mobile.js : Archeus sur le téléphone. Lit le même dossier OneDrive (compte Microsoft perso)
-// et les mails / To Do du compte pro, via Microsoft Graph. Aucune donnée n'est stockée ailleurs.
+// mobile.js : Archeus sur le téléphone. Lit le même dossier OneDrive (compte Microsoft perso),
+// les mails / To Do du compte pro (Microsoft Graph), et Gmail + Google Agenda perso (Google).
+// Aucune donnée n'est stockée ailleurs que chez Microsoft et Google.
 'use strict';
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const eur = v => (Math.round(v * 100) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
+const eur = v => (Math.round(v * 100) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
 const iso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const AUJ = () => iso(new Date());
 const plusJours = (s, n) => { const [y, m, d] = s.split('-').map(Number); return iso(new Date(y, m - 1, d + n)); };
 const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const MOISC = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
 const dl = s => { const [y, m, d] = s.split('-').map(Number); return `${d} ${MOIS[m - 1]} ${y}`; };
 const LS = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+const aammjj = d => iso(d).slice(2).replace(/-/g, '');
+const nomPropre = s => String(s || '').replace(/[\\/:*?"<>|#%]+/g, '_').replace(/\s+/g, ' ').trim().slice(0, 120);
 
 const CFG = { clientId: LS.get('clientId') || '3200560b-a6f6-41a2-b772-651dd7aff0f4', base: LS.get('base') || 'Documents/Archeus' };
 const SC_F = ['Files.ReadWrite'], SC_P = ['Tasks.ReadWrite', 'Mail.ReadWrite', 'Mail.Send'];
-const S = { vue: 'accueil', D: null, fact: null, devis: null, ch: null, todo: null, mail: { dossiers: [], dossier: null, liste: [] } };
+// Google : client « Archeus mobile » (application Web, origine https://houcoum.github.io) du projet archeus-516619
+const GCID = '726148643276-c6mbh5ku8qbfidnpot0469856lp5d9u0.apps.googleusercontent.com';
+const GSC = ['https://www.googleapis.com/auth/gmail.modify', 'https://www.googleapis.com/auth/calendar'];
+const S = { vue: 'accueil', D: null, fact: null, devis: null, ch: null, todo: null, devF: 'cours',
+  mail: { compte: LS.get('mailCompte') || 'pro', dossiers: [], dossier: null, liste: [], onglet: 'focused' },
+  gm: { liste: null, onglet: 'principale' }, ag: { debut: null, ev: null, err: '' }, agJ: null };
 let pca = null;
 
 function toast(t, err) { const e = $('toast'); e.textContent = t; e.classList.toggle('err', !!err); e.classList.add('on'); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove('on'), err ? 5000 : 2800); }
-const erreur = e => { console.error(e); toast(e.message || String(e), true); };
+const erreur = e => { console.error(e); if (e && /Redirection|^GOOGLE$/.test(e.message)) return; toast(e.message || String(e), true); };
 const sheet = html => { $('sh').innerHTML = html; $('sheet').hidden = false; };
 const fermer = () => { $('sheet').hidden = true; $('sh').innerHTML = ''; };
 $('sheet').addEventListener('click', e => { if (e.target.id === 'sheet') fermer(); });
@@ -38,13 +47,110 @@ async function g(k, methode, url, corps, brut) {
   if (!r.ok) throw new Error((j && j.error && j.error.message) || 'Microsoft : erreur ' + r.status);
   return j;
 }
+const gBlob = async (k, url) => { const r = await fetch('https://graph.microsoft.com/v1.0' + url, { headers: { Authorization: 'Bearer ' + await jeton(k) } }); if (!r.ok) throw new Error('Téléchargement impossible (' + r.status + ')'); return r.blob(); };
 const connecter = k => pca.loginRedirect({ scopes: k === 'cF' ? SC_F : SC_P, prompt: 'select_account', state: k });
+
+// ---------- Connexion Google (Gmail perso + Agenda) ----------
+// Jeton valable 1 h ; ensuite un appui sur « Actualiser » suffit (Google ne redemande pas le mot de passe).
+const GG = { tok: null, exp: 0 };
+try { const t = JSON.parse(LS.get('gTok') || 'null'); if (t && t.exp > Date.now()) { GG.tok = t.t; GG.exp = t.exp; } } catch {}
+const gOk = () => !!GG.tok && GG.exp > Date.now() + 30e3;
+const gLie = () => LS.get('gLie') === '1';
+function connecterG() {
+  return new Promise((res, rej) => {
+    if (!window.google || !google.accounts || !google.accounts.oauth2) { rej(new Error('Google ne répond pas, réessayez dans un instant')); return; }
+    const c = google.accounts.oauth2.initTokenClient({ client_id: GCID, scope: GSC.join(' '),
+      callback: r => {
+        if (r.error) return rej(new Error('Connexion Google refusée'));
+        if (!google.accounts.oauth2.hasGrantedAllScopes(r, ...GSC)) return rej(new Error('Cochez toutes les cases (Gmail et Agenda) puis réessayez'));
+        GG.tok = r.access_token; GG.exp = Date.now() + (+r.expires_in - 60) * 1000; LS.set('gTok', JSON.stringify({ t: GG.tok, exp: GG.exp })); LS.set('gLie', '1'); res();
+      },
+      error_callback: e => rej(new Error(e && e.type === 'popup_closed' ? 'Connexion annulée' : 'Connexion Google impossible')) });
+    c.requestAccessToken({ prompt: gLie() ? '' : 'consent', hint: LS.get('gEmail') || undefined });
+  });
+}
+async function gg(url, methode = 'GET', corps) {
+  if (!gOk()) throw new Error('GOOGLE');
+  const r = await fetch(url.startsWith('http') ? url : 'https://www.googleapis.com' + url, { method: methode, headers: { Authorization: 'Bearer ' + GG.tok, ...(corps ? { 'Content-Type': 'application/json' } : {}) }, body: corps ? JSON.stringify(corps) : undefined });
+  if (r.status === 401) { GG.tok = null; LS.set('gTok', ''); throw new Error('GOOGLE'); }
+  if (r.status === 204) return null;
+  const j = await r.json().catch(() => null);
+  if (!r.ok) throw new Error((j && j.error && j.error.message) || 'Google : erreur ' + r.status);
+  return j;
+}
+const blocG = txt => `<div class="empty">${txt}<br><br><button class="btn g" data-gcon="1">${gLie() ? 'Actualiser la connexion Google' : 'Connecter mon compte Google'}</button></div>`;
 
 // ---------- OneDrive ----------
 const chem = rel => '/me/drive/root:/' + [...CFG.base.split('/'), ...rel.split('/')].filter(Boolean).map(encodeURIComponent).join('/');
 const enfants = async rel => (await g('cF', 'GET', `${chem(rel)}:/children?$top=500&$select=id,name,folder,file,webUrl,lastModifiedDateTime,size`)).value;
+const enfantsId = async id => (await g('cF', 'GET', `/me/drive/items/${id}/children?$top=500&$select=id,name,folder,file,webUrl,lastModifiedDateTime,size`)).value;
 async function lireJson(rel) { const r = await fetch('https://graph.microsoft.com/v1.0' + chem(rel) + ':/content', { headers: { Authorization: 'Bearer ' + await jeton('cF') } }); if (r.status === 404) return null; if (!r.ok) throw new Error('Lecture impossible : ' + rel); return r.json(); }
 const ecrireJson = async (rel, obj) => g('cF', 'PUT', chem(rel) + ':/content', JSON.stringify(obj, null, 0), true);
+// Envoi d'un fichier dans un dossier OneDrive (gros fichiers par morceaux) ; un nom déjà pris est renommé, jamais écrasé
+async function televerser(parentId, nom, blob) {
+  const n = encodeURIComponent(nomPropre(nom));
+  if (blob.size < 4e6) return g('cF', 'PUT', `/me/drive/items/${parentId}:/${n}:/content?@microsoft.graph.conflictBehavior=rename`, blob, true);
+  const s = await g('cF', 'POST', `/me/drive/items/${parentId}:/${n}:/createUploadSession`, { item: { '@microsoft.graph.conflictBehavior': 'rename' } });
+  const T = 10 * 327680; let r;
+  for (let o = 0; o < blob.size; o += T) { const p = blob.slice(o, Math.min(o + T, blob.size));
+    r = await fetch(s.uploadUrl, { method: 'PUT', headers: { 'Content-Range': `bytes ${o}-${o + p.size - 1}/${blob.size}` }, body: p });
+    if (!r.ok) throw new Error('Envoi interrompu (' + r.status + ')'); }
+  return r.json();
+}
+// Photos (une par page) -> un PDF, pour un devis signé pris en photo
+async function imagesEnPdf(files) {
+  const enc = new TextEncoder(), parts = [], offs = []; let len = 0;
+  const add = x => { const b = typeof x === 'string' ? enc.encode(x) : x; parts.push(b); len += b.length; };
+  const obj = (n, s, stream) => { offs[n] = len; add(`${n} 0 obj\n${s}`); if (stream) { add(stream); add('\nendstream'); } add('\nendobj\n'); };
+  const pages = [];
+  for (const f of files) { const img = await createImageBitmap(f), k = Math.min(1, 2000 / Math.max(img.width, img.height)), w = Math.round(img.width * k), h = Math.round(img.height * k);
+    const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
+    pages.push({ w, h, jpg: new Uint8Array(await (await new Promise(r => c.toBlob(r, 'image/jpeg', 0.82))).arrayBuffer()) }); }
+  const N = pages.length, nb = 3 + N * 3;
+  add('%PDF-1.4\n');
+  obj(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  obj(2, `<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + i * 3} 0 R`).join(' ')}] /Count ${N} >>`);
+  pages.forEach((p, i) => { const o = 3 + i * 3, pw = 595, ph = Math.round(p.h * 595 / p.w), cs = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
+    obj(o, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 ${o + 1} 0 R >> >> /Contents ${o + 2} 0 R >>`);
+    obj(o + 1, `<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.jpg.length} >>\nstream\n`, p.jpg);
+    obj(o + 2, `<< /Length ${cs.length} >>\nstream\n`, enc.encode(cs)); });
+  const x = len; let xr = `xref\n0 ${nb}\n0000000000 65535 f \n`; for (let n = 1; n < nb; n++) xr += String(offs[n]).padStart(10, '0') + ' 00000 n \n';
+  add(`${xr}trailer\n<< /Size ${nb} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF`);
+  return new Blob(parts, { type: 'application/pdf' });
+}
+
+// ---------- Actions faites sur le téléphone, reprises par le PC ----------
+// Le PC garde Archeus-donnees.json ouvert : le téléphone n'y écrit pas, il note ses actions dans Archeus-mobile.json,
+// que l'appli du PC fusionne toute seule (au démarrage et chaque minute).
+const JR = 'Administratif/GESTION/Archeus-mobile.json';
+function appliquer(D, a) {
+  D.etatsDevis = D.etatsDevis || {}; const et = r => (D.etatsDevis[r] = D.etatsDevis[r] || {});
+  if (a.t === 'devisEnvoye') { const e = et(a.ref); e.envoyeLe = a.le; e.envoyeA = a.a || null; delete e.statut; }
+  else if (a.t === 'sansSuite') { const e = et(a.ref); e.statut = 'sanssuite'; e.sansSuiteLe = a.le.slice(0, 10); }
+  else if (a.t === 'reactiver') { const e = et(a.ref); delete e.statut; delete e.sansSuiteLe; }
+  else if (a.t === 'paiement') { D.paiements = D.paiements || {}; D.paiements[a.ref] = a.le.slice(0, 10); }
+  else if (a.t === 'mailRange') { const T = D.triMails = D.triMails || { faits: {}, contacts: {}, journal: [] }; T.faits[a.mid] = { ch: a.ch, le: a.le, fichiers: [], objet: a.objet || '', de: a.de || '', recu: a.recu || '', mobile: true }; }
+}
+async function noter(a) {
+  a.id = Date.now().toString(36) + Math.random().toString(36).slice(2, 6); a.le = a.le || new Date().toISOString();
+  const J = await lireJson(JR) || { actions: [] }; J.actions.push(a); await ecrireJson(JR, J); appliquer(S.D, a);
+}
+
+// ---------- Signature mail (même fichier que le PC : GESTION\Signature mail\*.html) ----------
+let SIG = null;
+async function signature() {
+  if (SIG) return SIG; SIG = { html: '', images: [] };
+  try { const fs = await enfants('Administratif/GESTION/Signature mail'); const f = fs.find(x => /\.html?$/i.test(x.name)); if (!f) return SIG;
+    let h = await (await gBlob('cF', `/me/drive/items/${f.id}/content`)).text(); const m = h.match(/<body[^>]*>([\s\S]*)<\/body>/i); if (m) h = m[1];
+    let i = 0; const imgs = [];
+    h = h.replace(/src="data:(image\/[a-z]+);base64,([A-Za-z0-9+/=]+)"/g, (_, type, b64) => { const cid = 'archeus-sig-' + (++i); imgs.push({ '@odata.type': '#microsoft.graph.fileAttachment', name: cid + '.png', contentType: type, contentBytes: b64, isInline: true, contentId: cid }); return `src="cid:${cid}"`; });
+    SIG = { html: h, images: imgs };
+  } catch (e) { SIG = null; }
+  return SIG || { html: '', images: [] };
+}
+async function corpsMail(texte) { const s = await signature(); return { body: { contentType: 'HTML', content: `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#1F1C19">${esc(texte).replace(/\n/g, '<br>')}</div><br>${s.html}` }, inline: s.images }; }
+const b64De = async blob => { const b = new Uint8Array(await blob.arrayBuffer()); let s = ''; for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); };
+const dest = s => s.split(/[;,]\s*/).filter(Boolean).map(a => ({ emailAddress: { address: a.trim() } }));
 
 const RX = /^(ARC-(\d{4})-([DF])(\d{3}))\s*-\s*(.*?)(?:\s*-\s*([^-]+?))?(\s*\(SIGNE\))?\.pdf$/i;
 const parse = n => { const m = n.match(RX); return m ? { ref: m[1].toUpperCase(), kind: m[3].toUpperCase(), objet: (m[5] || '').replace(/^(Devis|Facture)\s+/i, ''), client: (m[6] || '').trim() } : null; };
@@ -53,63 +159,90 @@ async function charger() {
   if (!compte('cF')) return rendre();
   try {
     $('hsub').textContent = 'Chargement…';
-    S.D = await lireJson('Administratif/GESTION/Archeus-donnees.json') || { clients: {}, devis: {}, factures: {}, paiements: {}, todoListes: ['Archeus - Admin', 'SAB'] };
+    const [D, J] = await Promise.all([lireJson('Administratif/GESTION/Archeus-donnees.json'), lireJson(JR).catch(() => null)]);
+    S.D = D || { clients: {}, devis: {}, factures: {}, paiements: {} };
+    if (J && J.actions) J.actions.forEach(a => appliquer(S.D, a)); // actions du téléphone pas encore reprises par le PC
     const facDir = (await enfants('Administratif/FACTURE')).filter(x => x.folder);
     S.fact = { dossiers: {}, liste: [] };
     for (const p of ['01', '02', '03']) {
       const d = facDir.find(x => x.name.startsWith(p)); if (!d) continue; S.fact.dossiers[p] = d;
-      (await g('cF', 'GET', `/me/drive/items/${d.id}/children?$top=500&$select=id,name,file,webUrl,lastModifiedDateTime`)).value.filter(x => x.file && x.name !== 'desktop.ini').forEach(f => {
+      (await enfantsId(d.id)).filter(x => x.file && x.name !== 'desktop.ini').forEach(f => {
         const pr = parse(f.name), dd = pr && S.D.factures[pr.ref], cl = dd && S.D.clients[dd.client];
         S.fact.liste.push({ id: f.id, nom: f.name, url: f.webUrl, col: p, ref: pr ? pr.ref : f.name, total: dd ? dd.total : null, client: cl ? cl.nom : (pr ? pr.client : ''), clientId: dd ? dd.client : null, date: dd ? dd.date : f.lastModifiedDateTime.slice(0, 10), objet: dd ? `${dd.libelle || ''} ${dd.devis && S.D.devis[dd.devis] ? S.D.devis[dd.devis].court : (dd.objet || '')}`.trim() : (pr ? pr.objet : f.name) });
       });
     }
     S.fact.liste.sort((a, b) => a.ref.localeCompare(b.ref));
-    const dv = await enfants('Administratif/DEVIS'); const sig = dv.find(x => x.folder && /^Devis sign/i.test(x.name));
-    const signes = sig ? (await g('cF', 'GET', `/me/drive/items/${sig.id}/children?$top=500&$select=id,name,file,webUrl`)).value : [];
+    const dv = await enfants('Administratif/DEVIS'); const sig = dv.find(x => x.folder && /^Devis sign/i.test(x.name)); S.sigDir = sig || null;
+    const signes = sig ? await enfantsId(sig.id) : [];
     const map = new Map();
-    dv.filter(x => x.file).forEach(f => { const p = parse(f.name); if (p && p.kind === 'D') map.set(p.ref, { ref: p.ref, url: f.webUrl, p }); });
+    dv.filter(x => x.file).forEach(f => { const p = parse(f.name); if (p && p.kind === 'D') map.set(p.ref, { ref: p.ref, id: f.id, nom: f.name, url: f.webUrl, p }); });
     signes.forEach(f => { const p = parse(f.name); if (p && p.kind === 'D') { const x = map.get(p.ref) || { ref: p.ref, p }; x.signe = f.webUrl; map.set(p.ref, x); } });
-    S.devis = [...map.values()].map(x => { const d = S.D.devis[x.ref], cl = d && S.D.clients[d.client];
+    S.devis = [...map.values()].map(x => { const d = S.D.devis[x.ref], cl = d && S.D.clients[d.client], et = (S.D.etatsDevis || {})[x.ref] || {};
       const tot = d ? d.lignes.reduce((s, l) => s + (+l.m || 0), 0) : null;
       const fa = Object.values(S.D.factures).filter(f => f.devis === x.ref).reduce((s, f) => s + (f.total || 0), 0);
-      return { ...x, objet: d ? (d.sousTitre ? `${d.sousTitre} · ${d.court}` : d.court) : x.p.objet, client: cl ? cl.nom : x.p.client, total: tot, fact: fa }; }).sort((a, b) => b.ref.localeCompare(a.ref));
-    S.ch = (await enfants('Chantiers')).filter(x => x.folder && !/^XXX/i.test(x.name));
+      const statut = x.signe ? 'signe' : et.statut === 'sanssuite' ? 'sanssuite' : et.envoyeLe ? 'envoye' : x.id ? 'aenvoyer' : 'sanspdf';
+      return { ...x, dv: d, et, statut, indice: (d && d.indice) || 'A', clientId: d ? d.client : null, objet: d ? (d.sousTitre ? `${d.sousTitre} · ${d.court}` : d.court) : x.p.objet, client: cl ? cl.nom : x.p.client, total: tot, fact: fa }; }).sort((a, b) => b.ref.localeCompare(a.ref));
+    const chDir = await enfants('Chantiers'); S.chRacine = null;
+    S.ch = chDir.filter(x => x.folder && !/^XXX/i.test(x.name)).sort((a, b) => b.lastModifiedDateTime.localeCompare(a.lastModifiedDateTime));
     $('hsub').textContent = 'Espace entreprise';
     rendre();
     if (compte('cP')) chargerTodo();
-  } catch (e) { $('hsub').textContent = 'Hors ligne ?'; if (!/Redirection/.test(e.message)) erreur(e); rendre(); }
+    if (gOk()) chargerAgJ();
+  } catch (e) { $('hsub').textContent = 'Hors ligne ?'; erreur(e); rendre(); }
 }
 
 // ---------- Écrans ----------
-function montrer(v) { S.vue = v; document.querySelectorAll('#tb button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); scrollTo(0, 0); rendre(); if (v === 'mails') ouvrirMails(); }
+function montrer(v) { S.vue = v; document.querySelectorAll('#tb button').forEach(b => b.classList.toggle('on', b.dataset.v === v)); scrollTo(0, 0); rendre();
+  if (v === 'mails') ouvrirMails(); if (v === 'agenda') chargerAgenda(); }
 function rendre() {
   const m = $('main');
   if (!CFG.clientId) { m.innerHTML = ecranReglages(true); return; }
   if (!compte('cF') && S.vue !== 'reglages') { m.innerHTML = `<div class="welcome"><h1>Bonjour <em>Nathan</em></h1><p>Connectez le compte Microsoft qui contient votre OneDrive (là où se trouve le dossier Archeus).</p><button class="btn g" data-con="cF">Connecter mon OneDrive</button></div>`; return; }
   const c1 = S.fact ? S.fact.liste.filter(f => f.col === '01') : [], c2 = S.fact ? S.fact.liste.filter(f => f.col === '02') : [];
   $('bF').textContent = (c1.length + c2.length) || '';
-  m.innerHTML = ({ accueil: ecranAccueil, factures: ecranFactures, devis: ecranDevis, chantiers: ecranChantiers, mails: () => '<div id="mz"><p class="sub">Chargement…</p></div>', reglages: () => ecranReglages(false) }[S.vue] || ecranAccueil)();
+  m.innerHTML = ({ accueil: ecranAccueil, agenda: () => '<div id="agz"></div>', factures: ecranFactures, devis: ecranDevis, chantiers: ecranChantiers, mails: () => '<div id="mz"><p class="sub">Chargement…</p></div>', reglages: () => ecranReglages(false) }[S.vue] || ecranAccueil)();
+  if (S.vue === 'agenda') rendreAgenda();
+  if (S.vue === 'accueil') branchAccueil();
 }
 const ech = f => { const cl = S.D.clients[f.clientId]; return plusJours(f.date, cl ? +cl.delai || 0 : 0); };
 function ecranAccueil() {
   if (!S.fact) return '<p class="sub">Chargement…</p>';
-  const L = S.fact.liste, c1 = L.filter(f => f.col === '01'), c2 = L.filter(f => f.col === '02'), c3 = L.filter(f => f.col === '03');
-  const att = S.devis.filter(d => !d.signe), sum = a => a.reduce((s, x) => s + (x.total || 0), 0);
+  const L = S.fact.liste, c1 = L.filter(f => f.col === '01'), c2 = L.filter(f => f.col === '02');
+  const aEnv = S.devis.filter(d => d.statut === 'aenvoyer'), env = S.devis.filter(d => d.statut === 'envoye'), att = [...aEnv, ...env], sum = a => a.reduce((s, x) => s + (x.total || 0), 0);
   const ret = c2.filter(f => f.clientId && ech(f) < AUJ());
-  const t = [...c1.map(f => ['r', `Envoyer ${f.ref}`, `${f.client}${f.total ? ' · ' + eur(f.total) : ''}`]),
-    ...c2.map(f => { const r = f.clientId && ech(f) < AUJ(); return [r ? 'r' : 'o', r ? `Relancer ${f.ref}` : `Paiement attendu : ${f.ref}`, `${f.client}${f.total ? ' · ' + eur(f.total) : ''}${f.clientId ? ' · échéance ' + dl(ech(f)) : ''}`]; }),
-    ...att.map(d => ['y', `Faire signer ${d.ref}`, `${d.client} · ${d.objet}`])];
-  const an = new Date().getFullYear(), ca = L.filter(f => f.total && f.date.startsWith(an)), enc = ca.filter(f => f.col === '03');
+  const t = [...c1.map(f => ['r', `Envoyer ${f.ref}`, `${f.client}${f.total ? ' · ' + eur(f.total) : ''}`, 'factures']),
+    ...c2.map(f => { const r = f.clientId && ech(f) < AUJ(); return [r ? 'r' : 'o', r ? `Relancer ${f.ref}` : `Paiement attendu : ${f.ref}`, `${f.client}${f.total ? ' · ' + eur(f.total) : ''}${f.clientId ? ' · échéance ' + dl(ech(f)) : ''}`, 'factures']; }),
+    ...aEnv.map(d => ['y', `Envoyer le devis ${d.ref}`, `${d.client} · ${d.objet}`, 'devis']),
+    ...env.map(d => ['y', `Faire signer ${d.ref}`, `${d.client} · ${d.objet}`, 'devis'])];
   return `<h1>Bonjour <em>Nathan</em></h1><div class="sub">${new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</div>
   <div class="kpis">
-    <button class="k" data-v="devis"><div class="l"><span class="dot y"></span>Devis à signer</div><div class="v">${att.length}</div><div class="d">${att.length ? eur(sum(att)) : 'Tout est signé'}</div></button>
+    <button class="k" data-v="devis"><div class="l"><span class="dot y"></span>Devis à signer</div><div class="v">${att.length}</div><div class="d">${att.length ? eur(sum(att)) + (aEnv.length ? ` · ${aEnv.length} à envoyer` : '') : 'Tout est signé'}</div></button>
     <button class="k" data-v="factures"><div class="l"><span class="dot ${c1.length ? 'r' : 'g'}"></span>À envoyer</div><div class="v">${c1.length}</div><div class="d">${eur(sum(c1))}</div></button>
     <button class="k" data-v="factures"><div class="l"><span class="dot ${c2.length ? 'o' : 'g'}"></span>À encaisser</div><div class="v">${c2.length}</div><div class="d">${eur(sum(c2))}${ret.length ? ` · ${ret.length} en retard` : ''}</div></button>
-    <button class="k" data-v="factures"><div class="l"><span class="dot g"></span>CA ${an}</div><div class="v" style="font-size:30px;margin:14px 0 6px">${eur(sum(ca))}</div><div class="d">dont ${eur(sum(enc))} encaissés</div></button>
+    <button class="k" data-v="agenda"><div class="l"><span class="dot g"></span>Agenda</div><div class="v" id="kAg">${S.agJ ? S.agJ.filter(e => debutEv(e).toDateString() === new Date().toDateString()).length : '·'}</div><div class="d">rendez-vous aujourd'hui</div></button>
   </div>
-  <h2>À faire</h2><div class="list">${t.length ? t.map(([c, a, b]) => `<div class="it"><span class="dot ${c}"></span><div><b>${esc(a)}</b><small>${esc(b)}</small></div></div>`).join('') : '<div class="it"><span class="dot g"></span><b>Tout est à jour</b></div>'}</div>
+  ${blocCA()}
+  <h2>Prochains rendez-vous</h2><div id="agj">${zoneAgJ()}</div>
+  <h2>À faire</h2><div class="list">${t.length ? t.map(([c, a, b, v]) => `<button class="it" data-v="${v}"><span class="dot ${c}"></span><div><b>${esc(a)}</b><small>${esc(b)}</small></div></button>`).join('') : '<div class="it"><span class="dot g"></span><b>Tout est à jour</b></div>'}</div>
   <h2>Microsoft To Do</h2><div id="tz">${zoneTodo()}</div>`;
 }
+// Chiffre d'affaires sur 12 mois glissants + prévisionnel (reste à facturer des devis signés, étalé sur N mois)
+function blocCA() {
+  const now = new Date(), an = now.getFullYear(), fs = S.fact.liste, m0 = new Date(an, now.getMonth() - 5, 1);
+  const mois = Array.from({ length: 12 }, (_, i) => { const d = new Date(m0.getFullYear(), m0.getMonth() + i, 1); return { cle: iso(d).slice(0, 7), lib: MOISC[d.getMonth()], f: 0, e: 0, p: 0, cur: i === 5 }; });
+  fs.filter(f => f.total && f.date).forEach(f => { const x = mois.find(m => m.cle === f.date.slice(0, 7)); if (x) { x.f += f.total; if (f.col === '03') x.e += f.total; } });
+  const N = Math.min(6, Math.max(1, +LS.get('prevMois') || +S.D.prevMois || 3));
+  const sg = S.devis.filter(d => d.statut === 'signe' && d.total && d.total - d.fact > 0.5), totP = sg.reduce((s, d) => s + d.total - d.fact, 0);
+  sg.forEach(d => { for (let k = 0; k < N; k++) mois[5 + k].p += (d.total - d.fact) / N; });
+  const totF = fs.filter(f => f.total && f.date.startsWith(String(an))).reduce((s, f) => s + f.total, 0), totE = fs.filter(f => f.total && f.col === '03' && f.date.startsWith(String(an))).reduce((s, f) => s + f.total, 0);
+  const max = Math.max(1000, ...mois.map(m => m.f + m.p));
+  return `<div class="ca"><div class="cat">Chiffre d'affaires ${an}</div><div class="big">${eur(totF)}</div><div class="d">dont ${eur(totE)} encaissés${totP ? `<br><b class="prevtxt">+ ${eur(totP)} à facturer</b> sur ${sg.length} devis signé${sg.length > 1 ? 's' : ''}, étalé sur <select id="prevN">${[1, 2, 3, 4, 5, 6].map(n => `<option value="${n}"${n === N ? ' selected' : ''}>${n} mois</option>`).join('')}</select>` : ''}</div>
+    <div class="bars">${mois.map(m => { const hf = m.f / max * 100, he = m.e / max * 100, hp = m.p / max * 100;
+      return `<div class="${m.cur ? 'cur' : ''}"><i class="p" style="height:${hp}%"></i><i class="f" style="height:${hf - he}%"></i><i class="e" style="height:${he}%"></i><span>${m.lib}</span></div>`; }).join('')}</div>
+    <div class="leg"><span><i class="e"></i>Encaissé</span><span><i class="f"></i>Facturé</span>${totP ? '<span><i class="p"></i>Prévu</span>' : ''}</div></div>`;
+}
+function branchAccueil() { const s = $('prevN'); if (s) s.onchange = () => { LS.set('prevMois', s.value); rendre(); }; }
+
 function zoneTodo() {
   if (!compte('cP')) return `<div class="empty">Connectez votre compte pro pour voir vos tâches et vos mails.<br><br><button class="btn g" data-con="cP">Connecter le compte pro</button></div>`;
   if (!S.todo) return '<p class="sub">Chargement…</p>';
@@ -136,117 +269,378 @@ async function chargerTodo() {
   } catch (e) { S.todo = { erreur: e.message, listes: [], taches: [] }; }
   if ($('tz')) $('tz').innerHTML = zoneTodo();
 }
+
+// ---------- Agenda (Google Agenda perso) ----------
+const debutEv = e => new Date(e.start.dateTime || e.start.date + 'T00:00');
+const estAr = e => /archeus/i.test(`${e.summary || ''} ${e.description || ''}`);
+const heure = d => d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const ligneEv = e => `<button class="it ev ${estAr(e) ? 'ar' : ''}" data-ev="${esc(e.id)}"><div class="evh">${e.start.dateTime ? heure(debutEv(e)) : 'Journée'}</div><div><b>${esc(e.summary || '(sans titre)')}</b>${e.location ? `<small>📍 ${esc(e.location)}</small>` : ''}</div></button>`;
+const jourTitre = d => { const a = new Date(); a.setHours(0, 0, 0, 0); const k = Math.round((d - a) / 864e5); const t = d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }); return k === 0 ? `Aujourd'hui · ${t}` : k === 1 ? `Demain · ${t}` : t.replace(/^./, c => c.toUpperCase()); };
+async function lireEv(debut, fin) { return (await gg(`/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${encodeURIComponent(debut.toISOString())}&timeMax=${encodeURIComponent(fin.toISOString())}`)).items || []; }
+async function chargerAgJ() {
+  try { const a = new Date(), b = new Date(); b.setHours(0, 0, 0, 0); b.setDate(b.getDate() + 7); S.agJ = await lireEv(a, b); } catch (e) { S.agJ = null; }
+  if ($('agj')) $('agj').innerHTML = zoneAgJ();
+  if ($('kAg') && S.agJ) $('kAg').textContent = S.agJ.filter(e => debutEv(e).toDateString() === new Date().toDateString()).length;
+}
+function zoneAgJ() {
+  if (!gOk()) return blocG(gLie() ? 'La connexion Google a expiré (elle dure une heure).' : 'Connectez votre compte Google pour voir votre agenda perso et votre Gmail.');
+  if (!S.agJ) return '<p class="sub">Chargement…</p>';
+  const L = S.agJ.slice(0, 5); if (!L.length) return '<div class="empty">Rien de prévu cette semaine</div>';
+  let j = ''; return `<div class="list">${L.map(e => { const t = debutEv(e).toDateString(), h = t !== j ? `<div class="evj">${jourTitre(new Date(t))}</div>` : ''; j = t; return h + ligneEv(e); }).join('')}</div>`;
+}
+async function chargerAgenda() {
+  if (!S.ag.debut) { S.ag.debut = new Date(); S.ag.debut.setHours(0, 0, 0, 0); }
+  if (!gOk()) { S.ag.err = 'google'; rendreAgenda(); return; }
+  S.ag.ev = null; rendreAgenda();
+  try { const fin = new Date(S.ag.debut); fin.setDate(fin.getDate() + 14); S.ag.ev = await lireEv(S.ag.debut, fin); S.ag.err = ''; }
+  catch (e) { S.ag.ev = []; S.ag.err = e.message === 'GOOGLE' ? 'google' : e.message; }
+  rendreAgenda();
+}
+function rendreAgenda() {
+  const z = $('agz'); if (!z) return; const A = S.ag;
+  const tete = `<div class="aghd"><h1>Agenda</h1><button class="btn g" data-rdv="">+ Rendez-vous</button></div>`;
+  if (A.err === 'google' || !gOk()) { z.innerHTML = tete + blocG(gLie() ? 'La connexion Google a expiré (elle dure une heure).' : 'Connectez votre compte Google : l\'agenda affiché est votre Google Agenda perso.'); return; }
+  if (A.err) { z.innerHTML = tete + `<div class="empty">${esc(A.err)}</div>`; return; }
+  if (!A.ev) { z.innerHTML = tete + '<p class="sub">Chargement…</p>'; return; }
+  const fin = new Date(A.debut); fin.setDate(fin.getDate() + 13);
+  const jours = Array.from({ length: 14 }, (_, i) => { const d = new Date(A.debut); d.setDate(d.getDate() + i); return d; });
+  z.innerHTML = tete + `<div class="agnav"><button class="btn" data-agn="-14">‹</button><span>${A.debut.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })} – ${fin.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' })}</span><button class="btn" data-agn="0">Aujourd'hui</button><button class="btn" data-agn="14">›</button></div>
+  ${jours.map(d => { const evs = A.ev.filter(e => debutEv(e).toDateString() === d.toDateString());
+    return `<div class="sec"><h3>${jourTitre(d)}</h3><button class="lnk" data-rdv="${iso(d)}">+ Ajouter</button></div>${evs.length ? `<div class="list">${evs.map(ligneEv).join('')}</div>` : ''}`; }).join('')}`;
+}
+function formRdv(ev, jour) {
+  const s = ev ? debutEv(ev) : null, f = ev ? new Date(ev.end.dateTime || ev.end.date + 'T00:00') : null, hm = d => d.toTimeString().slice(0, 5);
+  const archeus = ev ? estAr(ev) : true;
+  sheet(`<h2>${ev ? 'Rendez-vous' : 'Nouveau rendez-vous'}</h2><form id="rdvF">
+    <label>Titre<input id="rT" required value="${esc(ev ? ev.summary || '' : '')}" placeholder="ex. Réunion chantier Guest House"></label>
+    <label>Jour<input type="date" id="rD" required value="${s ? iso(s) : jour || AUJ()}"></label>
+    <div class="row"><label style="flex:1">Début<input type="time" id="rH1" value="${s && ev.start.dateTime ? hm(s) : '09:00'}"></label><label style="flex:1">Fin<input type="time" id="rH2" value="${f && ev.end.dateTime ? hm(f) : '10:00'}"></label></div>
+    <label>Lieu<input id="rL" value="${esc(ev ? ev.location || '' : '')}"></label>
+    <label>Notes<textarea id="rN" style="min-height:70px">${esc(ev ? ev.description || '' : '')}</textarea></label>
+    <label class="cbx"><input type="checkbox" id="rA" ${archeus ? 'checked' : ''}> Rendez-vous Archeus (couleur et mention « Archeus »)</label>
+    <div class="acts"><button type="button" class="btn" data-close="1">Annuler</button><button class="btn g w">${ev ? 'Enregistrer' : 'Ajouter à mon agenda'}</button></div>
+    ${ev ? `<div class="acts"><button type="button" class="btn rouge w" id="rSup">Supprimer</button><a class="btn w" href="${esc(ev.htmlLink)}" target="_blank" rel="noopener">Google Agenda</a></div>` : ''}</form>`);
+  $('rdvF').onsubmit = async e => { e.preventDefault(); const b = e.submitter; b.disabled = true;
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone, d = $('rD').value, ar = $('rA').checked;
+    let titre = $('rT').value.trim(); if (ar && !/archeus/i.test(titre)) titre = `${titre} · Archeus`; if (!ar) titre = titre.replace(/\s*·\s*Archeus$/i, '');
+    const corps = { summary: titre, location: $('rL').value, description: $('rN').value, start: { dateTime: `${d}T${$('rH1').value}:00`, timeZone: tz }, end: { dateTime: `${d}T${$('rH2').value}:00`, timeZone: tz }, colorId: ar ? '2' : (ev && ev.colorId === '2' ? null : undefined) };
+    try { if (ev) await gg(`/calendar/v3/calendars/primary/events/${ev.id}`, 'PATCH', corps); else await gg('/calendar/v3/calendars/primary/events', 'POST', corps);
+      fermer(); toast(ev ? 'Rendez-vous modifié' : 'Ajouté à votre Google Agenda'); majAgendas(); } catch (er) { b.disabled = false; if (er.message === 'GOOGLE') { fermer(); toast('Connexion Google expirée : actualisez-la puis recommencez', true); rendre(); } else erreur(er); } };
+  const sup = $('rSup'); if (sup) sup.onclick = async () => { if (!confirm(`Supprimer « ${ev.summary || ''} » de votre Google Agenda ?`)) return;
+    try { await gg(`/calendar/v3/calendars/primary/events/${ev.id}`, 'DELETE'); fermer(); toast('Rendez-vous supprimé'); majAgendas(); } catch (er) { erreur(er); } };
+}
+const majAgendas = () => { if (S.vue === 'agenda') chargerAgenda(); chargerAgJ(); };
+const trouverEv = id => (S.ag.ev || []).find(e => e.id === id) || (S.agJ || []).find(e => e.id === id);
+
+// ---------- Factures ----------
 function ecranFactures() {
   if (!S.fact) return '<p class="sub">Chargement…</p>';
   const cols = [['01', 'r', 'Prêtes à envoyer'], ['02', 'o', 'Envoyées'], ['03', 'g', 'Payées']];
-  return `<h1>Factures</h1><div class="sub">Les créations de factures se font sur le PC (génération du PDF).</div>` + cols.map(([n, c, t]) => { const it = S.fact.liste.filter(f => f.col === n);
+  return `<h1>Factures</h1><div class="sub">La création des factures se fait sur le PC (génération du PDF).</div>` + cols.map(([n, c, t]) => { const it = S.fact.liste.filter(f => f.col === n);
     return `<div class="sec"><h2>${n} · ${t}</h2><span>${it.length}</span></div>${it.length ? it.map(f => { const e = n === '02' && f.clientId ? ech(f) : null;
       return `<div class="card bord-${c}"><div class="ref">${esc(f.ref)}</div><b style="font-weight:500">${esc(f.objet)}</b><div class="sub" style="margin:2px 0 0">${esc(f.client)}${f.total ? ' · ' + eur(f.total) : ''}${e ? ` · <span style="${e < AUJ() ? 'color:var(--red)' : ''}">échéance ${dl(e)}</span>` : ''}</div>
       <div class="acts"><a class="btn" href="${esc(f.url)}" target="_blank" rel="noopener">Ouvrir</a>${n === '01' ? `<button class="btn g w" data-env="${f.id}">Envoyer par mail</button><button class="btn" data-mv="${f.id}" data-to="02">Envoyée</button>` : n === '02' ? `<button class="btn g w" data-mv="${f.id}" data-to="03">Marquer payée</button>` : ''}</div></div>`; }).join('') : '<div class="empty">Aucune facture</div>'}`; }).join('');
 }
-function ecranDevis() {
-  if (!S.devis) return '<p class="sub">Chargement…</p>';
-  return `<h1>Devis</h1><div class="list">${S.devis.map(d => `<a class="it" href="${esc(d.signe || d.url || '#')}" target="_blank" rel="noopener" style="text-decoration:none"><div><div class="ref">${esc(d.ref)}</div><b>${esc(d.objet)}</b><small>${esc(d.client)}${d.total ? ` · ${eur(d.fact)} facturés sur ${eur(d.total)}` : ''}</small></div><div class="r">${d.total ? eur(d.total) + '<br>' : ''}${d.signe ? '<span class="pill g">Signé</span>' : '<span class="pill o">En attente</span>'}</div></a>`).join('')}</div>`;
-}
-function ecranChantiers() {
-  if (!S.ch) return '<p class="sub">Chargement…</p>';
-  return `<h1>Chantiers</h1><div class="list">${S.ch.map(c => { const m = c.name.match(/^(.*?)_(.*)_(\d{2})-(\d{2})$/);
-    return `<button class="it" data-ch="${c.id}"><div><b>${esc(m ? m[2] : c.name)}</b><small>${esc(m ? `${m[1]} · ${MOIS[+m[4] - 1]} 20${m[3]}` : '')}</small></div><div class="r">›</div></button>`; }).join('')}</div>`;
-}
-async function ouvrirChantier(id) {
-  const c = S.ch.find(x => x.id === id); sheet(`<h2>${esc(c.name)}</h2><p class="sub">Chargement…</p>`);
-  try { const ds = (await g('cF', 'GET', `/me/drive/items/${id}/children?$top=100&$select=id,name,folder,webUrl`)).value.filter(x => x.folder).sort((a, b) => a.name.localeCompare(b.name));
-    sheet(`<h2>${esc(c.name)}</h2><div class="list">${ds.map(d => `<a class="it" href="${esc(d.webUrl)}" target="_blank" rel="noopener" style="text-decoration:none"><b style="font-weight:400">${esc(d.name.replace('_', ' '))}</b><span class="r" style="color:var(--mute)">${d.folder.childCount}</span></a>`).join('')}</div>
-      <div class="acts"><a class="btn g w" href="${esc(c.webUrl)}" target="_blank" rel="noopener">Ouvrir dans OneDrive</a><button class="btn" data-close="1">Fermer</button></div>`);
-  } catch (e) { erreur(e); }
-}
 async function deplacer(id, to) {
   const f = S.fact.liste.find(x => x.id === id), d = S.fact.dossiers[to]; if (!f || !d) return;
   try { await g('cF', 'PATCH', `/me/drive/items/${id}`, { parentReference: { id: d.id } });
-    if (to === '03' && f.ref.startsWith('ARC-')) { const D = await lireJson('Administratif/GESTION/Archeus-donnees.json'); if (D) { D.paiements = D.paiements || {}; D.paiements[f.ref] = AUJ(); await ecrireJson('Administratif/GESTION/Archeus-donnees.json', D); } }
+    if (to === '03' && f.ref.startsWith('ARC-')) await noter({ t: 'paiement', ref: f.ref });
     toast(`${f.ref} rangée dans ${d.name.replace(/\s*\(\d+\)$/, '')}`); await charger(); } catch (e) { erreur(e); }
 }
-function formEnvoyer(id) {
-  if (!compte('cP')) { toast('Connectez d\'abord le compte pro (Accueil)', true); return; }
-  const f = S.fact.liste.find(x => x.id === id), cl = f.clientId ? S.D.clients[f.clientId] : null;
-  sheet(`<h2>Envoyer ${esc(f.ref)}</h2><form id="fEnv"><label>À<input id="eTo" type="email" required value="${esc(cl && cl.email || '')}"></label><label>Objet<input id="eSub" value="${esc('Facture ' + f.ref + ' · Archeus')}"></label>
-    <label>Message<textarea id="eB">${esc(`Bonjour,\n\nVeuillez trouver ci-joint la facture ${f.ref}${f.total ? ` d'un montant de ${eur(f.total)}` : ''}.\n\nBien cordialement,\nNathan Martin\nArcheus`)}</textarea></label>
-    <p class="sub">📎 ${esc(f.nom)}</p><div class="acts"><button type="button" class="btn" data-close="1">Annuler</button><button class="btn g w">Envoyer</button></div></form>`);
+// Fenêtre d'envoi commune (facture, devis) : texte + signature Archeus + PDF joint
+function formEnvoi({ titre, to, sujet, corps, fichierId, fichierNom, note, deja, apres }) {
+  if (!compte('cP')) { toast('Connectez d\'abord le compte pro (Réglages)', true); return; }
+  sheet(`<h2>${esc(titre)}</h2><form id="fEnv"><label>À<input id="eTo" type="text" inputmode="email" required value="${esc(to || '')}" placeholder="adresse du client"></label><label>Objet<input id="eSub" value="${esc(sujet)}"></label>
+    <label>Message<textarea id="eB" style="min-height:170px">${esc(corps)}</textarea></label>
+    <p class="sub" style="margin:0 0 4px">✒️ Votre signature Archeus est ajoutée automatiquement.<br>📎 ${esc(fichierNom)}</p>${note ? `<p class="sub">${note}</p>` : ''}
+    <div class="acts"><button type="button" class="btn" data-close="1">Annuler</button><button class="btn g w">Envoyer</button></div>${deja ? '<div class="acts"><button type="button" class="btn w" id="eDeja">Déjà envoyé autrement</button></div>' : ''}</form>`);
+  if (deja) $('eDeja').onclick = async () => { try { await deja(); fermer(); } catch (er) { erreur(er); } };
   $('fEnv').onsubmit = async e => { e.preventDefault(); const b = e.submitter; b.disabled = true; b.textContent = 'Envoi…';
-    try { const r = await fetch(`https://graph.microsoft.com/v1.0/me/drive/items/${id}/content`, { headers: { Authorization: 'Bearer ' + await jeton('cF') } });
-      const buf = new Uint8Array(await r.arrayBuffer()); let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
-      await g('cP', 'POST', '/me/sendMail', { message: { subject: $('eSub').value, body: { contentType: 'Text', content: $('eB').value }, toRecipients: $('eTo').value.split(/[;,]\s*/).filter(Boolean).map(a => ({ emailAddress: { address: a } })),
-        attachments: [{ '@odata.type': '#microsoft.graph.fileAttachment', name: f.nom, contentType: 'application/pdf', contentBytes: btoa(bin) }] }, saveToSentItems: true });
-      fermer(); toast('Facture envoyée'); await deplacer(id, '02');
+    try { const pdf = await b64De(await gBlob('cF', `/me/drive/items/${fichierId}/content`)), c = await corpsMail($('eB').value), dst = $('eTo').value.trim();
+      await g('cP', 'POST', '/me/sendMail', { message: { subject: $('eSub').value, body: c.body, toRecipients: dest(dst), attachments: [{ '@odata.type': '#microsoft.graph.fileAttachment', name: fichierNom, contentType: 'application/pdf', contentBytes: pdf }, ...c.inline] }, saveToSentItems: true });
+      fermer(); toast('Envoyé à ' + dst); await apres(dst);
     } catch (er) { b.disabled = false; b.textContent = 'Réessayer'; erreur(er); } };
 }
+function formEnvoyer(id) {
+  const f = S.fact.liste.find(x => x.id === id), cl = f.clientId ? S.D.clients[f.clientId] : null;
+  formEnvoi({ titre: `Envoyer ${f.ref}`, to: cl && cl.email, sujet: `Facture ${f.ref} · Archeus`, fichierId: id, fichierNom: f.nom,
+    corps: `Bonjour,\n\nVeuillez trouver ci-joint la facture ${f.ref}${f.total ? ` d'un montant de ${eur(f.total)}` : ''}.\n\nBien cordialement,`,
+    apres: () => deplacer(id, '02') });
+}
 
-// ---------- Mails ----------
+// ---------- Devis ----------
+const STD = { aenvoyer: ['o', 'À envoyer'], envoye: ['y', 'Envoyé'], signe: ['g', 'Signé'], sanssuite: ['m', 'Sans suite'], sanspdf: ['m', 'Sans PDF'] };
+function ecranDevis() {
+  if (!S.devis) return '<p class="sub">Chargement…</p>';
+  const F = { cours: ['En cours', d => d.statut === 'aenvoyer' || d.statut === 'envoye'], signe: ['Signés', d => d.statut === 'signe'], sanssuite: ['Sans suite', d => d.statut === 'sanssuite'], tous: ['Tous', () => true] };
+  const L = S.devis.filter(F[S.devF][1]);
+  return `<h1>Devis</h1><div class="sub">La création et la modification des devis se font sur le PC (génération du PDF).</div>
+  <div class="chips">${Object.entries(F).map(([k, [t, fn]]) => `<button class="${k === S.devF ? 'on' : ''}" data-devf="${k}">${t} (${S.devis.filter(fn).length})</button>`).join('')}</div>
+  ${L.length ? L.map(d => { const [c, t] = STD[d.statut];
+    return `<div class="card ${d.statut === 'sanssuite' ? 'gris' : ''}"><div class="cardh"><span class="ref">${esc(d.ref)}${d.indice !== 'A' ? ` · ind. ${esc(d.indice)}` : ''}</span><span class="pill ${c}">${t}</span></div><b style="font-weight:500">${esc(d.objet)}</b>
+      <div class="sub" style="margin:2px 0 0">${esc(d.client)}${d.total ? ` · ${eur(d.total)} HT` : ''}${d.fact ? ` · ${eur(d.fact)} facturés` : ''}${d.et.envoyeLe ? ` · envoyé le ${new Date(d.et.envoyeLe).toLocaleDateString('fr-FR')}` : ''}</div>
+      <div class="acts">${d.signe ? `<a class="btn" href="${esc(d.signe)}" target="_blank" rel="noopener">Devis signé</a>` : ''}${d.url ? `<a class="btn" href="${esc(d.url)}" target="_blank" rel="noopener">Ouvrir</a>` : ''}
+      ${d.statut === 'aenvoyer' ? `<button class="btn g w" data-envd="${d.ref}">Envoyer par mail</button>` : ''}
+      ${d.statut === 'envoye' ? `<label class="btn g w fich">Ajouter le devis signé<input type="file" accept="application/pdf,image/*" multiple data-sigf="${d.ref}" hidden></label>` : ''}
+      ${d.statut === 'aenvoyer' || d.statut === 'envoye' ? `<button class="btn" data-ss="${d.ref}">Sans suite</button>` : ''}
+      ${d.statut === 'sanssuite' ? `<button class="btn" data-react="${d.ref}">Réactiver</button>` : ''}</div></div>`; }).join('') : '<div class="empty">Aucun devis ici</div>'}`;
+}
+function formEnvoyerDevis(ref) {
+  const d = S.devis.find(x => x.ref === ref); if (!d || !d.id) return;
+  const cl = d.clientId ? S.D.clients[d.clientId] : null, sujet = d.dv ? (d.dv.sousTitre || d.dv.court) : d.objet, ind = d.indice !== 'A' && d.dv;
+  formEnvoi({ titre: `Envoyer le devis ${ref}`, to: cl && cl.email, sujet: `Devis ${ref}${ind ? ` ind. ${d.indice}` : ''} · ${sujet} · Archeus`, fichierId: d.id, fichierNom: d.nom,
+    corps: `Bonjour,\n\nVeuillez trouver ci-joint notre devis ${ref}${ind ? ` (indice ${d.indice})` : ''} pour ${sujet}${d.total ? `, d'un montant de ${eur(d.total)} HT` : ''}.\n\nPour le valider, il vous suffit de me le retourner signé. Je reste à votre disposition pour toute question.\n\nBien cordialement,`,
+    note: 'Une fois envoyé, le devis n\'est plus modifiable. Pour le changer, faites un nouvel indice sur le PC.',
+    deja: async () => { await noter({ t: 'devisEnvoye', ref }); toast(`${ref} marqué envoyé`); await charger(); },
+    apres: async to => { await noter({ t: 'devisEnvoye', ref, a: to }); await charger(); } });
+}
+async function deposerSigne(ref, files) {
+  const d = S.devis.find(x => x.ref === ref); if (!d || !files.length) return;
+  if (!S.sigDir) { toast('Dossier « Devis signés » introuvable dans DEVIS', true); return; }
+  toast('Envoi du devis signé…');
+  try { const pdfs = files.filter(f => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name)), imgs = files.filter(f => /^image\//.test(f.type));
+    const blob = pdfs.length ? pdfs[0] : await imagesEnPdf(imgs); if (!blob) throw new Error('Choisissez un PDF ou des photos');
+    const base = (d.nom || `${ref} - Devis ${d.objet} - ${d.client}.pdf`).replace(/\s*\(SIGNE\)/i, '').replace(/\.pdf$/i, '');
+    await televerser(S.sigDir.id, `${base} (SIGNE).pdf`, blob);
+    toast(`${ref} signé, rangé dans Devis signés`); await charger();
+  } catch (e) { erreur(e); }
+}
+
+// ---------- Chantiers : explorateur ----------
+const X = { pile: [] };
+function ecranChantiers() {
+  if (!S.ch) return '<p class="sub">Chargement…</p>';
+  return `<h1>Chantiers</h1><input id="chQ" placeholder="Rechercher un chantier…" style="margin:4px 0 10px"><div class="list" id="chL">${listeCh('')}</div>`;
+}
+const nomCh = c => { const m = c.name.match(/^(.*?)_(.*)_(\d{2})-(\d{2})$/); return { t: m ? m[2] : c.name, s: m ? `${m[1]} · ${MOIS[+m[4] - 1]} 20${m[3]}` : '' }; };
+const listeCh = q => { const n = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(), L = S.ch.filter(c => !q || n(c.name).includes(n(q)));
+  return L.length ? L.map(c => { const x = nomCh(c); return `<button class="it" data-ch="${c.id}"><div><b>${esc(x.t)}</b><small>${esc(x.s)}</small></div><div class="r">›</div></button>`; }).join('') : '<div class="it"><b style="font-weight:400">Aucun chantier</b></div>'; };
+async function ouvrirChantier(id) { const c = S.ch.find(x => x.id === id); X.pile = [{ id, nom: nomCh(c).t, url: c.webUrl }]; afficherDossier(); }
+async function afficherDossier() {
+  const cur = X.pile[X.pile.length - 1]; sheet(`<h2>${esc(cur.nom)}</h2><p class="sub">Chargement…</p>`);
+  try { const L = (await enfantsId(cur.id)).filter(x => x.name !== 'desktop.ini').sort((a, b) => (!!b.folder - !!a.folder) || a.name.localeCompare(b.name, 'fr', { numeric: true }));
+    const taille = n => n > 1e6 ? (n / 1e6).toFixed(1).replace('.', ',') + ' Mo' : Math.max(1, Math.round(n / 1e3)) + ' ko';
+    sheet(`<div class="xh">${X.pile.length > 1 ? '<button class="ib" data-xup="1" aria-label="Retour"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>' : ''}<div><h2 style="margin:0">${esc(cur.nom.replace(/^(\d\d)_/, '$1 '))}</h2>${X.pile.length > 1 ? `<small class="sub">${esc(X.pile.slice(0, -1).map(p => p.nom).join(' › '))}</small>` : ''}</div></div>
+      <div class="acts" style="margin:12px 0"><label class="btn g w fich">📷 Photo<input type="file" accept="image/*" capture="environment" data-up="photo" hidden></label><label class="btn w fich">+ Fichiers<input type="file" multiple data-up="fich" hidden></label><button class="btn" data-xnew="1">Nouveau dossier</button></div>
+      <div class="list">${L.length ? L.map(x => x.folder ? `<button class="it" data-xdir="${x.id}" data-nom="${esc(x.name)}"><span class="ico">📁</span><div><b style="font-weight:400">${esc(x.name.replace(/^(\d\d)_/, '$1 '))}</b></div><span class="r" style="color:var(--mute)">${x.folder.childCount}</span></button>`
+        : `<a class="it" href="${esc(x.webUrl)}" target="_blank" rel="noopener" style="text-decoration:none"><span class="ico">${/\.(jpe?g|png|heic|webp)$/i.test(x.name) ? '🖼️' : /\.pdf$/i.test(x.name) ? '📄' : '📎'}</span><div style="overflow:hidden"><b style="font-weight:400;overflow-wrap:anywhere">${esc(x.name)}</b><small>${new Date(x.lastModifiedDateTime).toLocaleDateString('fr-FR')} · ${taille(x.size || 0)}</small></div></a>`).join('') : '<div class="it"><b style="font-weight:400;color:var(--mute)">Dossier vide</b></div>'}</div>
+      <div class="acts"><a class="btn w" href="${esc(X.pile[0].url)}" target="_blank" rel="noopener">Ouvrir dans OneDrive</a><button class="btn" data-close="1">Fermer</button></div>`);
+  } catch (e) { erreur(e); }
+}
+async function deposerFichiers(files, photo) {
+  const cur = X.pile[X.pile.length - 1], now = new Date(), p = aammjj(now); let n = 0;
+  toast(`Envoi de ${files.length} fichier${files.length > 1 ? 's' : ''}…`);
+  try { for (const f of files) { const ext = (f.name.match(/\.[a-z0-9]+$/i) || ['.jpg'])[0];
+      const nom = photo || /^(image|img|photo|pxl|dsc|\d{8})/i.test(f.name) ? `${p}_${now.toTimeString().slice(0, 8).replace(/:/g, '')}${files.length > 1 ? '_' + (++n) : ''}${ext.toLowerCase()}` : /^\d{6}_/.test(f.name) ? f.name : `${p}_${f.name}`;
+      await televerser(cur.id, nom, f); }
+    toast('Ajouté au dossier'); afficherDossier();
+  } catch (e) { erreur(e); }
+}
+
+// ---------- Mails pro (Outlook) ----------
 async function ouvrirMails() {
   const z = $('mz'); if (!z) return;
-  if (!compte('cP')) { z.innerHTML = `<h1>Mails</h1>${zoneTodo()}`; return; }
+  if (S.mail.compte === 'perso') return ouvrirGmail();
+  if (!compte('cP')) { z.innerHTML = enteteMails() + `<div class="empty">Connectez votre compte pro pour lire vos mails.<br><br><button class="btn g" data-con="cP">Connecter le compte pro</button></div>`; return; }
   try {
     if (!S.mail.dossiers.length) { const r = await g('cP', 'GET', '/me/mailFolders?$top=100&$select=id,displayName,unreadItemCount,childFolderCount'); const out = [];
       for (const f of r.value) { out.push(f); if (f.childFolderCount) (await g('cP', 'GET', `/me/mailFolders/${f.id}/childFolders?$top=100&$select=id,displayName,unreadItemCount`)).value.forEach(c => out.push({ ...c, sub: true })); }
       const inbox = await g('cP', 'GET', '/me/mailFolders/inbox?$select=id'); S.mail.inbox = inbox.id;
       out.sort((a, b) => (b.id === inbox.id) - (a.id === inbox.id)); S.mail.dossiers = out; S.mail.dossier = S.mail.dossier || inbox.id;
       const n = (out.find(x => x.id === inbox.id) || {}).unreadItemCount || 0; $('bM').textContent = n || ''; }
-    S.mail.liste = (await g('cP', 'GET', `/me/mailFolders/${S.mail.dossier}/messages?$top=40&$select=id,subject,from,receivedDateTime,isRead,bodyPreview,hasAttachments&$orderby=receivedDateTime%20desc`)).value;
-    rendreMails();
-  } catch (e) { if (!/Redirection/.test(e.message)) z.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+    const boite = S.mail.dossier === S.mail.inbox, filtre = boite ? `&$filter=${encodeURIComponent(`inferenceClassification eq '${S.mail.onglet}'`)}` : '&$orderby=receivedDateTime%20desc';
+    let L = (await g('cP', 'GET', `/me/mailFolders/${S.mail.dossier}/messages?$top=40&$select=id,subject,from,receivedDateTime,isRead,bodyPreview,hasAttachments${filtre}`)).value;
+    if (boite) L.sort((a, b) => b.receivedDateTime.localeCompare(a.receivedDateTime));
+    S.mail.liste = L; rendreMails();
+  } catch (e) { if (!/Redirection/.test(e.message)) z.innerHTML = enteteMails() + `<div class="empty">${esc(e.message)}</div>`; }
 }
+const enteteMails = () => `<div class="aghd"><h1>Mails</h1><button class="btn g" data-nouv="1">✉ Nouveau</button></div><div class="seg"><button class="${S.mail.compte === 'pro' ? 'on' : ''}" data-mc="pro">Pro</button><button class="${S.mail.compte === 'perso' ? 'on' : ''}" data-mc="perso">Perso (Gmail)</button></div>`;
+const ligneMail = (id, de, sujet, apercu, date, lu, pj) => `<button class="it" data-mail="${esc(id)}"><div style="flex:1;overflow:hidden"><b style="${lu ? 'font-weight:400' : ''}">${lu ? '' : '<span class="dot y" style="margin-right:6px"></span>'}${esc(de)}</b><small style="color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(sujet || '(sans objet)')}</small><small style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(apercu || '')}</small></div><div class="r" style="font-size:11px;color:var(--mute)">${pj ? '📎<br>' : ''}${date.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}</div></button>`;
 function rendreMails() {
   const z = $('mz'); if (!z) return; const M = S.mail;
-  z.innerHTML = `<h1>Mails</h1><div class="chips">${M.dossiers.map(f => `<button class="${f.id === M.dossier ? 'on' : ''}" data-dos="${f.id}">${f.sub ? '› ' : ''}${esc(f.displayName)}${f.unreadItemCount ? ` (${f.unreadItemCount})` : ''}</button>`).join('')}</div>
-  <div class="list">${M.liste.length ? M.liste.map(m => `<button class="it" data-mail="${m.id}"><div style="flex:1;overflow:hidden"><b style="${m.isRead ? 'font-weight:400' : ''}">${m.isRead ? '' : '<span class="dot y" style="margin-right:6px"></span>'}${esc(m.from ? m.from.emailAddress.name || m.from.emailAddress.address : '')}</b><small style="color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.subject || '(sans objet)')}</small><small style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(m.bodyPreview || '')}</small></div><div class="r" style="font-size:11px;color:var(--mute)">${m.hasAttachments ? '📎<br>' : ''}${new Date(m.receivedDateTime).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}</div></button>`).join('') : '<div class="empty">Aucun mail</div>'}</div>`;
+  z.innerHTML = enteteMails() + `<div class="chips">${M.dossiers.map(f => `<button class="${f.id === M.dossier ? 'on' : ''}" data-dos="${f.id}">${f.sub ? '› ' : ''}${esc(f.displayName)}${f.unreadItemCount ? ` (${f.unreadItemCount})` : ''}</button>`).join('')}</div>
+  ${M.dossier === M.inbox ? `<div class="otabs"><button class="${M.onglet === 'focused' ? 'on' : ''}" data-mtab="focused">Prioritaire</button><button class="${M.onglet === 'other' ? 'on' : ''}" data-mtab="other">Autres</button></div>` : ''}
+  <div class="list">${M.liste.length ? M.liste.map(m => ligneMail(m.id, m.from ? m.from.emailAddress.name || m.from.emailAddress.address : '', m.subject, m.bodyPreview, new Date(m.receivedDateTime), m.isRead, m.hasAttachments)).join('') : '<div class="empty" style="border:0">Aucun mail</div>'}</div>`;
 }
 async function lireMail(id) {
+  if (S.mail.compte === 'perso') return lireGmail(id);
   sheet('<p class="sub">Chargement…</p>');
-  try { const d = await g('cP', 'GET', `/me/messages/${id}?$select=id,subject,from,toRecipients,receivedDateTime,body,isRead`);
+  try { const [d, pj] = await Promise.all([g('cP', 'GET', `/me/messages/${id}?$select=id,subject,from,toRecipients,receivedDateTime,body,isRead`), g('cP', 'GET', `/me/messages/${id}/attachments?$select=id,name,size,isInline`)]);
     if (!d.isRead) g('cP', 'PATCH', `/me/messages/${id}`, { isRead: true }).catch(() => {});
     const li = S.mail.liste.find(m => m.id === id); if (li) li.isRead = true;
-    sheet(`<h2 style="font-size:22px">${esc(d.subject || '(sans objet)')}</h2><div class="who">${esc(d.from ? `${d.from.emailAddress.name || ''} <${d.from.emailAddress.address}>` : '')} · ${new Date(d.receivedDateTime).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</div>
+    const P = pj.value.filter(a => !a.isInline), deA = d.from ? d.from.emailAddress.address : '';
+    const devine = (() => { const n = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(), t = n(`${d.subject} ${P.map(a => a.name).join(' ')}`);
+      const c = S.ch.find(c => nomCh(c).t.split(/[\s_-]+/).filter(w => w.length > 3).some(w => t.includes(n(w)))); return c ? c.id : ''; })();
+    sheet(`<h2 style="font-size:22px">${esc(d.subject || '(sans objet)')}</h2><div class="who">${esc(d.from ? `${d.from.emailAddress.name || ''} <${deA}>` : '')} · ${new Date(d.receivedDateTime).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</div>
       <div class="body">${esc(d.body ? d.body.content : '')}</div>
-      <label style="margin-top:16px">Ranger dans<select id="mv">${S.mail.dossiers.map(f => `<option value="${f.id}" ${f.id === S.mail.dossier ? 'selected' : ''}>${f.sub ? '— ' : ''}${esc(f.displayName)}</option>`).join('')}</select></label>
-      <label>Réponse<textarea id="rep">Bonjour,\n\n\n\nBien cordialement,\nNathan Martin\nArcheus</textarea></label>
+      ${P.length ? `<div class="pjs">${P.map(a => `<button class="pj" data-pj="${a.id}" data-nom="${esc(a.name)}">📎 ${esc(a.name)}</button>`).join('')}</div>` : ''}
+      <details class="rg"><summary>📁 Ranger dans un chantier</summary>
+        <label>Chantier<select id="rgCh"><option value="">Choisir…</option>${S.ch.map(c => `<option value="${c.id}" ${c.id === devine ? 'selected' : ''}>${esc(nomCh(c).t)}</option>`).join('')}</select></label>
+        <label>Pièces jointes dans<select id="rgSd"><option value="">—</option></select></label>
+        ${P.map((a, i) => `<label class="cbx"><input type="checkbox" class="rgPj" value="${i}" checked> ${esc(a.name)}</label>`).join('')}
+        <label class="cbx"><input type="checkbox" id="rgEml" checked> Le mail lui-même (dans 08 Échanges)</label>
+        <button class="btn g" id="rgGo" style="width:100%;box-sizing:border-box">Ranger</button></details>
+      <label style="margin-top:16px">Déplacer dans Outlook<select id="mv">${S.mail.dossiers.map(f => `<option value="${f.id}" ${f.id === S.mail.dossier ? 'selected' : ''}>${f.sub ? '— ' : ''}${esc(f.displayName)}</option>`).join('')}</select></label>
+      <label>Réponse<textarea id="rep">Bonjour,\n\n\n\nBien cordialement,</textarea></label><p class="sub" style="margin-top:-6px">✒️ Signature Archeus ajoutée automatiquement.</p>
       <div class="acts"><button class="btn" data-close="1">Fermer</button><button class="btn g w" data-rep="${id}">Envoyer la réponse</button></div>`);
-    $('mv').onchange = async () => { try { await g('cP', 'POST', `/me/messages/${id}/move`, { destinationId: $('mv').value }); fermer(); toast('Mail rangé, aussi dans Outlook'); S.mail.liste = S.mail.liste.filter(m => m.id !== id); rendreMails(); } catch (e) { erreur(e); } };
+    $('mv').onchange = async () => { try { await g('cP', 'POST', `/me/messages/${id}/move`, { destinationId: $('mv').value }); fermer(); toast('Mail déplacé, aussi dans Outlook'); S.mail.liste = S.mail.liste.filter(m => m.id !== id); rendreMails(); } catch (e) { erreur(e); } };
+    const sd = async () => { const v = $('rgCh').value; $('rgSd').innerHTML = '<option value="">—</option>'; if (!v) return;
+      const L = (await enfantsId(v)).filter(x => x.folder).sort((a, b) => a.name.localeCompare(b.name));
+      const def = P.some(a => /devis|offre|proforma|cotation|tarif|chiffrage/i.test(a.name)) ? '06' : P.some(a => /\.(dwg|dxf)$/i.test(a.name)) ? '01' : '08';
+      $('rgSd').innerHTML = `<option value="${v}">(racine du chantier)</option>` + L.map(x => `<option value="${x.id}" ${x.name.startsWith(def) ? 'selected' : ''}>${esc(x.name.replace('_', ' '))}</option>`).join(''); $('rgSd')._l = L; };
+    $('rgCh').onchange = () => sd().catch(erreur); if (devine) sd().catch(() => {});
+    $('rgGo').onclick = async () => { const ch = $('rgCh').value, sdId = $('rgSd').value; if (!ch || !sdId) return toast('Choisissez le chantier', true);
+      const b = $('rgGo'); b.disabled = true; b.textContent = 'Rangement…'; const p = aammjj(new Date(d.receivedDateTime)), noms = [];
+      try { for (const i of [...document.querySelectorAll('.rgPj:checked')].map(x => +x.value)) { const a = P[i]; const nom = /^\d{6}_/.test(a.name) ? a.name : `${p}_${a.name}`; await televerser(sdId, nom, await gBlob('cP', `/me/messages/${id}/attachments/${a.id}/$value`)); noms.push(nom); }
+        if ($('rgEml').checked) { const e08 = ($('rgSd')._l || []).find(x => x.name.startsWith('08')); const nom = `${p}_${nomPropre(d.subject || 'mail')}.eml`; await televerser(e08 ? e08.id : sdId, nom, await gBlob('cP', `/me/messages/${id}/$value`)); noms.push(nom); }
+        const c = S.ch.find(x => x.id === ch);
+        await noter({ t: 'mailRange', mid: id, ch: c ? c.name : '', objet: d.subject || '', de: deA, recu: d.receivedDateTime }).catch(() => {});
+        b.textContent = `✓ ${noms.length} élément${noms.length > 1 ? 's' : ''} rangé${noms.length > 1 ? 's' : ''}`; toast(`Rangé dans ${c ? nomCh(c).t : 'le chantier'}`);
+      } catch (e) { b.disabled = false; b.textContent = 'Réessayer'; erreur(e); } };
     rendreMails();
   } catch (e) { erreur(e); }
+}
+async function ouvrirPj(btn) {
+  const id = S.mail.lu, nom = btn.dataset.nom; btn.disabled = true;
+  try { const b = S.mail.compte === 'perso' ? await gmailPj(id, btn.dataset.pj, btn.dataset.type) : await gBlob('cP', `/me/messages/${id}/attachments/${btn.dataset.pj}/$value`);
+    const u = URL.createObjectURL(b), a = document.createElement('a'); a.href = u; a.download = nom; a.target = '_blank'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60e3);
+  } catch (e) { erreur(e); } btn.disabled = false;
+}
+async function repondrePro(id, texte) {
+  const c = await corpsMail(texte), br = await g('cP', 'POST', `/me/messages/${id}/createReply`, {});
+  const cite = br.body && br.body.content ? `<hr style="border:0;border-top:1px solid #ddd;margin:18px 0"><div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#555">${esc(br.body.content).replace(/\n/g, '<br>')}</div>` : '';
+  await g('cP', 'PATCH', `/me/messages/${br.id}`, { body: { contentType: 'HTML', content: c.body.content + cite } });
+  for (const im of c.inline) await g('cP', 'POST', `/me/messages/${br.id}/attachments`, im);
+  await g('cP', 'POST', `/me/messages/${br.id}/send`);
+}
+function formNouveau() {
+  const perso = S.mail.compte === 'perso';
+  sheet(`<h2>Nouveau mail ${perso ? 'perso' : 'pro'}</h2><form id="fNv"><label>À<input id="nTo" type="text" inputmode="email" required></label><label>Objet<input id="nSub"></label><label>Message<textarea id="nB" style="min-height:170px">Bonjour,\n\n\n\nBien cordialement,</textarea></label>
+    ${perso ? '' : '<p class="sub">✒️ Signature Archeus ajoutée automatiquement.</p>'}<div class="acts"><button type="button" class="btn" data-close="1">Annuler</button><button class="btn g w">Envoyer</button></div></form>`);
+  $('fNv').onsubmit = async e => { e.preventDefault(); const b = e.submitter; b.disabled = true; b.textContent = 'Envoi…';
+    try { if (perso) await gmailEnvoyer({ to: $('nTo').value, sujet: $('nSub').value, texte: $('nB').value });
+      else { const c = await corpsMail($('nB').value); await g('cP', 'POST', '/me/sendMail', { message: { subject: $('nSub').value, body: c.body, toRecipients: dest($('nTo').value), attachments: c.inline }, saveToSentItems: true }); }
+      fermer(); toast('Mail envoyé'); } catch (er) { b.disabled = false; b.textContent = 'Réessayer'; erreur(er); } };
+}
+
+// ---------- Mails perso (Gmail) ----------
+const hdr = (m, n) => (((m.payload || {}).headers || []).find(h => h.name.toLowerCase() === n.toLowerCase()) || {}).value || '';
+const estAutreG = m => { const l = m.labelIds || []; if (l.includes('CATEGORY_PERSONAL')) return false;
+  if (l.some(x => /^CATEGORY_(PROMOTIONS|SOCIAL|UPDATES|FORUMS)$/.test(x))) return true;
+  const de = hdr(m, 'From'), adr = ((de.match(/<([^>]+)>/) || [])[1] || de).trim().toLowerCase(), [loc, dom = ''] = adr.split('@');
+  return !!hdr(m, 'List-Unsubscribe') || /bulk|list/i.test(hdr(m, 'Precedence'))
+    || /no-?reply|ne-pas-repondre|newsletter|notification|marketing|mailer|^(info|news|bonjour|hello|service|services|support|paiement|billing|facturation|creation|compte|account|alerts?|security|email|welcome)$/.test(loc)
+    || /^(news|info|email|e|mail|mails|welcome|services|notifications?|accounts|satisfaction|marketing|communication)\./.test(dom); };
+const nomDe = s => (s.match(/^\s*"?([^"<]+?)"?\s*</) || [])[1] || s.replace(/[<>]/g, '');
+const b64urlTxt = s => { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/')); return new TextDecoder().decode(Uint8Array.from(b, c => c.charCodeAt(0))); };
+async function ouvrirGmail() {
+  const z = $('mz'); if (!z) return;
+  if (!gOk()) { z.innerHTML = enteteMails() + blocG(gLie() ? 'La connexion Google a expiré (elle dure une heure).' : 'Connectez votre compte Google pour lire votre Gmail.'); return; }
+  try { if (!S.gm.liste) z.innerHTML = enteteMails() + '<p class="sub">Chargement…</p>';
+    const r = await gg('/gmail/v1/users/me/messages?labelIds=INBOX&maxResults=40');
+    const q = '?format=metadata&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=List-Unsubscribe&metadataHeaders=Precedence';
+    S.gm.liste = await Promise.all((r.messages || []).map(m => gg(`/gmail/v1/users/me/messages/${m.id}${q}`)));
+    if (!LS.get('gEmail')) gg('/gmail/v1/users/me/profile').then(p => LS.set('gEmail', p.emailAddress)).catch(() => {});
+    rendreGmail();
+  } catch (e) { z.innerHTML = enteteMails() + (e.message === 'GOOGLE' ? blocG('La connexion Google a expiré.') : `<div class="empty">${esc(e.message)}</div>`); }
+}
+function rendreGmail() {
+  const z = $('mz'); if (!z || S.mail.compte !== 'perso') return; const G = S.gm, nl = a => a.filter(m => (m.labelIds || []).includes('UNREAD')).length;
+  const p = G.liste.filter(m => !estAutreG(m)), a = G.liste.filter(estAutreG), L = G.onglet === 'principale' ? p : a;
+  z.innerHTML = enteteMails() + `<div class="otabs"><button class="${G.onglet === 'principale' ? 'on' : ''}" data-gtab="principale">Principale${nl(p) ? ` (${nl(p)})` : ''}</button><button class="${G.onglet === 'autres' ? 'on' : ''}" data-gtab="autres">Autres${nl(a) ? ` (${nl(a)})` : ''}</button></div>
+  <div class="list">${L.length ? L.map(m => ligneMail(m.id, nomDe(hdr(m, 'From')), hdr(m, 'Subject'), (m.snippet || '').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&'), new Date(+m.internalDate), !(m.labelIds || []).includes('UNREAD'), false)).join('') : '<div class="empty" style="border:0">Aucun mail</div>'}</div>`;
+}
+function texteGmail(p) {
+  const tous = []; (function f(x) { if (!x) return; tous.push(x); (x.parts || []).forEach(f); })(p);
+  const t = tous.find(x => x.mimeType === 'text/plain' && x.body && x.body.data); if (t) return b64urlTxt(t.body.data);
+  const h = tous.find(x => x.mimeType === 'text/html' && x.body && x.body.data);
+  if (h) { const doc = new DOMParser().parseFromString(b64urlTxt(h.body.data), 'text/html'); doc.querySelectorAll('style,script').forEach(x => x.remove()); doc.querySelectorAll('br,p,div,tr,li').forEach(x => x.append('\n')); return doc.body.textContent.replace(/\n{3,}/g, '\n\n').trim(); }
+  return '';
+}
+async function lireGmail(id) {
+  sheet('<p class="sub">Chargement…</p>');
+  try { const m = await gg(`/gmail/v1/users/me/messages/${id}?format=full`); S.mail.lu = id;
+    if ((m.labelIds || []).includes('UNREAD')) { gg(`/gmail/v1/users/me/messages/${id}/modify`, 'POST', { removeLabelIds: ['UNREAD'] }).catch(() => {}); const li = S.gm.liste.find(x => x.id === id); if (li) li.labelIds = li.labelIds.filter(l => l !== 'UNREAD'); }
+    const pjs = []; (function f(x) { if (!x) return; if (x.filename && x.body && x.body.attachmentId) pjs.push(x); (x.parts || []).forEach(f); })(m.payload);
+    sheet(`<h2 style="font-size:22px">${esc(hdr(m, 'Subject') || '(sans objet)')}</h2><div class="who">${esc(hdr(m, 'From'))} · ${new Date(+m.internalDate).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })}</div>
+      <div class="body">${esc(texteGmail(m.payload))}</div>
+      ${pjs.length ? `<div class="pjs">${pjs.map(x => `<button class="pj" data-pj="${esc(x.body.attachmentId)}" data-nom="${esc(x.filename)}" data-type="${esc(x.mimeType)}">📎 ${esc(x.filename)}</button>`).join('')}</div>` : ''}
+      <label style="margin-top:16px">Réponse<textarea id="rep">Bonjour,\n\n\n\nBien cordialement,\nNathan</textarea></label>
+      <div class="acts"><button class="btn g w" id="gRep">Envoyer la réponse</button></div>
+      <div class="acts"><button class="btn w" id="gArch">Archiver</button><button class="btn rouge w" id="gSup">Corbeille</button><button class="btn" data-close="1">Fermer</button></div>`);
+    const retirer = () => { S.gm.liste = S.gm.liste.filter(x => x.id !== id); fermer(); rendreGmail(); };
+    $('gArch').onclick = async () => { try { await gg(`/gmail/v1/users/me/messages/${id}/modify`, 'POST', { removeLabelIds: ['INBOX'] }); toast('Archivé'); retirer(); } catch (e) { erreur(e); } };
+    $('gSup').onclick = async () => { try { await gg(`/gmail/v1/users/me/messages/${id}/trash`, 'POST'); toast('Mis à la corbeille'); retirer(); } catch (e) { erreur(e); } };
+    $('gRep').onclick = async () => { const b = $('gRep'); b.disabled = true; b.textContent = 'Envoi…';
+      try { const de = hdr(m, 'Reply-To') || hdr(m, 'From'), suj = hdr(m, 'Subject'), mid = hdr(m, 'Message-ID');
+        await gmailEnvoyer({ to: de, sujet: /^re\s*:/i.test(suj) ? suj : 'Re: ' + suj, texte: $('rep').value, mid, thread: m.threadId }); fermer(); toast('Réponse envoyée'); }
+      catch (e) { b.disabled = false; b.textContent = 'Réessayer'; erreur(e); } };
+    rendreGmail();
+  } catch (e) { if (e.message === 'GOOGLE') { fermer(); toast('Connexion Google expirée : actualisez-la', true); ouvrirGmail(); } else erreur(e); }
+}
+async function gmailPj(mid, aid, type) { const r = await gg(`/gmail/v1/users/me/messages/${mid}/attachments/${aid}`); const b = atob(r.data.replace(/-/g, '+').replace(/_/g, '/')); return new Blob([Uint8Array.from(b, c => c.charCodeAt(0))], { type: type || 'application/octet-stream' }); }
+async function gmailEnvoyer({ to, sujet, texte, mid, thread }) {
+  const u8 = s => btoa(String.fromCharCode(...new TextEncoder().encode(s))), enc = s => /^[\x20-\x7e]*$/.test(s) ? s : `=?UTF-8?B?${u8(s)}?=`;
+  const raw = [`To: ${to}`, `Subject: ${enc(sujet || '')}`, ...(mid ? [`In-Reply-To: ${mid}`, `References: ${mid}`] : []), 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', u8(texte).replace(/.{76}/g, '$&\r\n')].join('\r\n');
+  const bytes = new TextEncoder().encode(raw); let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  await gg('/gmail/v1/users/me/messages/send', 'POST', { raw: btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), ...(thread ? { threadId: thread } : {}) });
 }
 
 // ---------- Réglages ----------
 function ecranReglages(premier) {
-  return `<h1>${premier ? 'Bienvenue' : 'Réglages'}</h1>${premier ? '<p class="sub">Une seule fois : collez l\'identifiant de l\'autorisation Microsoft (voir le guide).</p>' : ''}
-  <form id="fReg"><label>Identifiant d'application Microsoft (client ID)<input id="rCid" value="${esc(CFG.clientId)}" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" required></label>
-  <label>Dossier Archeus dans OneDrive<input id="rBase" value="${esc(CFG.base)}"></label><button class="btn g">Enregistrer</button></form>
-  ${pca ? `<h2>Comptes</h2><div class="list"><div class="it"><div><b>OneDrive</b><small>${esc((compte('cF') || {}).username || 'non connecté')}</small></div><button class="btn r" style="margin-left:auto" data-con="cF">${compte('cF') ? 'Changer' : 'Connecter'}</button></div>
-  <div class="it"><div><b>Compte pro (mails, To Do)</b><small>${esc((compte('cP') || {}).username || 'non connecté')}</small></div><button class="btn" style="margin-left:auto" data-con="cP">${compte('cP') ? 'Changer' : 'Connecter'}</button></div></div>` : ''}`;
+  return `<h1>${premier ? 'Bienvenue' : 'Réglages'}</h1>
+  ${pca ? `<h2>Comptes</h2><div class="list"><div class="it"><div><b>OneDrive</b><small>${esc((compte('cF') || {}).username || 'non connecté')}</small></div><button class="btn" style="margin-left:auto" data-con="cF">${compte('cF') ? 'Changer' : 'Connecter'}</button></div>
+  <div class="it"><div><b>Compte pro (mails, To Do)</b><small>${esc((compte('cP') || {}).username || 'non connecté')}</small></div><button class="btn" style="margin-left:auto" data-con="cP">${compte('cP') ? 'Changer' : 'Connecter'}</button></div>
+  <div class="it"><div><b>Google (Gmail perso, Agenda)</b><small>${gLie() ? esc(LS.get('gEmail') || 'connecté') + (gOk() ? '' : ' · à actualiser') : 'non connecté'}</small></div><button class="btn" style="margin-left:auto" data-gcon="1">${gLie() ? 'Actualiser' : 'Connecter'}</button></div></div>` : ''}
+  <details class="rg" ${premier ? 'open' : ''}><summary>Réglages avancés</summary><form id="fReg"><label>Identifiant d'application Microsoft (client ID)<input id="rCid" value="${esc(CFG.clientId)}" required></label>
+  <label>Dossier Archeus dans OneDrive<input id="rBase" value="${esc(CFG.base)}"></label><button class="btn g">Enregistrer</button></form></details>`;
 }
 
 // ---------- Événements ----------
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-v],[data-con],[data-mv],[data-env],[data-ch],[data-close],[data-t],[data-tl],[data-dos],[data-mail],[data-rep]'); if (!b) return;
+  const b = e.target.closest('[data-v],[data-con],[data-gcon],[data-mv],[data-env],[data-envd],[data-ss],[data-react],[data-devf],[data-ch],[data-xdir],[data-xup],[data-xnew],[data-close],[data-t],[data-tl],[data-dos],[data-mtab],[data-gtab],[data-mc],[data-nouv],[data-mail],[data-rep],[data-pj],[data-ev],[data-rdv],[data-agn]'); if (!b) return;
   const d = b.dataset;
   try {
     if (d.close) fermer();
     else if (d.v) montrer(d.v);
     else if (d.con) connecter(d.con);
+    else if (d.gcon) { try { await connecterG(); toast('Google connecté'); S.gm.liste = null; rendre(); if (S.vue === 'mails') ouvrirMails(); if (S.vue === 'agenda') chargerAgenda(); chargerAgJ(); } catch (er) { toast(er.message, true); } }
     else if (d.mv) { b.disabled = true; deplacer(d.mv, d.to); }
     else if (d.env) formEnvoyer(d.env);
+    else if (d.envd) formEnvoyerDevis(d.envd);
+    else if (d.ss) { if (confirm(`Classer ${d.ss} sans suite ? Il sort des devis en attente et du chiffre prévu ; vous pourrez le réactiver.`)) { await noter({ t: 'sansSuite', ref: d.ss }); toast(`${d.ss} classé sans suite`); await charger(); } }
+    else if (d.react) { await noter({ t: 'reactiver', ref: d.react }); toast(`${d.react} réactivé`); await charger(); }
+    else if (d.devf) { S.devF = d.devf; rendre(); }
     else if (d.ch) ouvrirChantier(d.ch);
+    else if (d.xdir) { X.pile.push({ id: d.xdir, nom: d.nom }); afficherDossier(); }
+    else if (d.xup) { X.pile.pop(); afficherDossier(); }
+    else if (d.xnew) { const n = prompt('Nom du nouveau dossier'); if (n && n.trim()) { await g('cF', 'POST', `/me/drive/items/${X.pile[X.pile.length - 1].id}/children`, { name: nomPropre(n), folder: {}, '@microsoft.graph.conflictBehavior': 'rename' }); toast('Dossier créé'); afficherDossier(); } }
     else if (d.t !== undefined) { const t = S.todo.taches[+d.t]; t._f = !t._f; $('tz').innerHTML = zoneTodo(); await g('cP', 'PATCH', `/me/todo/lists/${t.lid}/tasks/${t.id}`, { status: t._f ? 'completed' : 'notStarted' }); toast(t._f ? 'Tâche terminée' : 'Tâche rouverte'); }
     else if (d.tl !== undefined) { S.todo.f = d.tl; $('tz').innerHTML = zoneTodo(); }
+    else if (d.mc) { S.mail.compte = d.mc; LS.set('mailCompte', d.mc); $('mz').innerHTML = enteteMails() + '<p class="sub">Chargement…</p>'; ouvrirMails(); }
     else if (d.dos) { S.mail.dossier = d.dos; ouvrirMails(); }
-    else if (d.mail) lireMail(d.mail);
-    else if (d.rep) { b.disabled = true; await g('cP', 'POST', `/me/messages/${d.rep}/reply`, { comment: $('rep').value }); fermer(); toast('Réponse envoyée'); }
-  } catch (er) { if (!/Redirection/.test(er.message)) erreur(er); }
+    else if (d.mtab) { S.mail.onglet = d.mtab; ouvrirMails(); }
+    else if (d.gtab) { S.gm.onglet = d.gtab; rendreGmail(); }
+    else if (d.nouv) formNouveau();
+    else if (d.mail) { S.mail.lu = d.mail; lireMail(d.mail); }
+    else if (d.pj) ouvrirPj(b);
+    else if (d.rep) { b.disabled = true; b.textContent = 'Envoi…'; try { await repondrePro(d.rep, $('rep').value); fermer(); toast('Réponse envoyée'); } catch (er) { b.disabled = false; b.textContent = 'Réessayer'; throw er; } }
+    else if (d.ev) { const ev = trouverEv(d.ev); if (ev) formRdv(ev); }
+    else if (d.rdv !== undefined) { if (!gOk()) { toast('Connectez d\'abord Google', true); return; } formRdv(null, d.rdv); }
+    else if (d.agn) { const n = +d.agn; if (!n) { S.ag.debut = new Date(); S.ag.debut.setHours(0, 0, 0, 0); } else S.ag.debut.setDate(S.ag.debut.getDate() + n); chargerAgenda(); }
+  } catch (er) { erreur(er); }
 });
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.sigf) { deposerSigne(t.dataset.sigf, [...t.files]); t.value = ''; }
+  else if (t.dataset.up) { if (t.files.length) deposerFichiers([...t.files], t.dataset.up === 'photo'); t.value = ''; }
+});
+document.addEventListener('input', e => { if (e.target.id === 'chQ') $('chL').innerHTML = listeCh(e.target.value); });
 document.addEventListener('submit', async e => {
   if (e.target.id === 'fReg') { e.preventDefault(); LS.set('clientId', $('rCid').value.trim()); LS.set('base', $('rBase').value.trim().replace(/^\/|\/$/g, '')); location.reload(); }
   if (e.target.id === 'addT') { e.preventDefault(); const v = $('nt').value.trim(); if (!v) return; try { await g('cP', 'POST', `/me/todo/lists/${$('ntl').value || S.todo.listes[0].id}/tasks`, { title: v }); toast('Tâche ajoutée'); chargerTodo(); } catch (er) { erreur(er); } }
 });
-$('refresh').addEventListener('click', () => { S.mail.dossiers = []; charger().then(() => { if (S.vue === 'mails') ouvrirMails(); }); });
+$('refresh').addEventListener('click', () => { S.mail.dossiers = []; S.gm.liste = null; charger().then(() => { if (S.vue === 'mails') ouvrirMails(); if (S.vue === 'agenda') chargerAgenda(); }); });
 
 // ---------- Démarrage ----------
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
