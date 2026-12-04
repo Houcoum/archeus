@@ -660,7 +660,18 @@ document.addEventListener('submit', async e => {
   if (e.target.id === 'fReg') { e.preventDefault(); LS.set('clientId', $('rCid').value.trim()); LS.set('base', $('rBase').value.trim().replace(/^\/|\/$/g, '')); location.reload(); }
   if (e.target.id === 'addT') { e.preventDefault(); const v = $('nt').value.trim(); if (!v) return; try { await g('cP', 'POST', `/me/todo/lists/${$('ntl').value || S.todo.listes[0].id}/tasks`, { title: v }); toast('Tâche ajoutée'); chargerTodo(); } catch (er) { erreur(er); } }
 });
-$('refresh').addEventListener('click', () => { S.mail.dossiers = []; S.gm.liste = null; charger().then(() => { if (S.vue === 'mails') ouvrirMails(); if (S.vue === 'agenda') chargerAgenda(); }); });
+// Resynchronisation complète (fichiers, factures, devis, To Do, agenda, mails pro et Gmail) :
+// à l'ouverture, quand on revient sur l'appli, et avec le bouton ↻
+async function compterMails() { if (!compte('cP')) return; try { const r = await g('cP', 'GET', '/me/mailFolders/inbox?$select=unreadItemCount'); $('bM').textContent = r.unreadItemCount || ''; } catch {} }
+let derSync = 0;
+function resync(force) {
+  if (!force && (Date.now() - derSync < 20000 || !$('sheet').hidden)) return; derSync = Date.now();
+  S.mail.dossiers = []; S.gm.liste = null;
+  return charger().then(() => { compterMails(); if (S.vue === 'mails') ouvrirMails(); if (S.vue === 'agenda') chargerAgenda(); });
+}
+$('refresh').addEventListener('click', () => resync(true));
+document.addEventListener('visibilitychange', () => { if (!document.hidden && pca) resync(); });
+window.addEventListener('pageshow', e => { if (e.persisted && pca) resync(); });
 
 // ---------- Démarrage ----------
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
@@ -670,6 +681,6 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catc
     try { await pca.initialize?.(); const r = await pca.handleRedirectPromise(); if (r && r.account && r.state) LS.set(r.state, r.account.homeAccountId); }
     catch (e) { erreur(e); }
   }
-  rendre(); charger();
+  rendre(); resync(true);
 })();
 }
