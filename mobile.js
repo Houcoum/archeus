@@ -2,7 +2,8 @@
 // les mails / To Do du compte pro (Microsoft Graph), et Gmail + Google Agenda perso (Google).
 // Aucune donnée n'est stockée ailleurs que chez Microsoft et Google.
 'use strict';
-{
+// Dans l'iframe invisible de renouvellement Microsoft, on ne lance pas l'appli (MSAL lit juste l'adresse).
+if (window.self === window.top) {
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const eur = v => (Math.round(v * 100) / 100).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' €';
@@ -27,7 +28,7 @@ const S = { vue: 'accueil', D: null, fact: null, devis: null, ch: null, todo: nu
 let pca = null;
 
 function toast(t, err) { const e = $('toast'); e.textContent = t; e.classList.toggle('err', !!err); e.classList.add('on'); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove('on'), err ? 5000 : 2800); }
-const erreur = e => { console.error(e); if (e && /Redirection|^GOOGLE$/.test(e.message)) return; toast(e.message || String(e), true); };
+const erreur = e => { console.error(e); if (e && /Redirection|^GOOGLE$/.test(e.message)) return; if (e && e.message === 'RECONNECTER') { toast('Connexion Microsoft à renouveler : Réglages › Reconnecter', true); return; } toast(e.message || String(e), true); };
 const sheet = html => { $('sh').innerHTML = html; $('sheet').hidden = false; };
 const fermer = () => { $('sheet').hidden = true; $('sh').innerHTML = ''; };
 $('sheet').addEventListener('click', e => { if (e.target.id === 'sheet') fermer(); });
@@ -38,7 +39,18 @@ async function jeton(k) {
   const acc = compte(k), scopes = k === 'cF' ? SC_F : SC_P;
   if (!acc) throw new Error(k === 'cF' ? 'COMPTE_FICHIERS' : 'COMPTE_PRO');
   try { return (await pca.acquireTokenSilent({ scopes, account: acc })).accessToken; }
-  catch (e) { await pca.acquireTokenRedirect({ scopes, account: acc, state: k }); throw new Error('Redirection…'); }
+  catch (e) { return reconnexion(k, acc, scopes); }
+}
+// Le jeton Microsoft d'une appli web dure 24 h ; MSAL le renouvelle en arrière-plan grâce à la session
+// Microsoft. Si ça échoue : un seul aller-retour automatique vers Microsoft (sans choix du compte), jamais en boucle.
+let redirMs = null;
+async function reconnexion(k, acc, scopes) {
+  const der = +(sessionStorage.getItem('redirMs') || 0);
+  if (redirMs || Date.now() - der < 180000) throw new Error('RECONNECTER');
+  if (!sheet.hidden) throw new Error('RECONNECTER');
+  sessionStorage.setItem('redirMs', Date.now());
+  redirMs = pca.acquireTokenRedirect({ scopes, account: acc, loginHint: acc.username, state: k }).catch(() => { redirMs = null; });
+  throw new Error('Redirection…');
 }
 async function g(k, methode, url, corps, brut) {
   const r = await fetch('https://graph.microsoft.com/v1.0' + url, { method: methode, headers: { Authorization: 'Bearer ' + await jeton(k), ...(corps !== undefined && !brut ? { 'Content-Type': 'application/json' } : {}), Prefer: 'outlook.body-content-type="text"' }, body: corps === undefined ? undefined : brut ? corps : JSON.stringify(corps) });
@@ -48,7 +60,8 @@ async function g(k, methode, url, corps, brut) {
   return j;
 }
 const gBlob = async (k, url) => { const r = await fetch('https://graph.microsoft.com/v1.0' + url, { headers: { Authorization: 'Bearer ' + await jeton(k) } }); if (!r.ok) throw new Error('Téléchargement impossible (' + r.status + ')'); return r.blob(); };
-const connecter = k => pca.loginRedirect({ scopes: k === 'cF' ? SC_F : SC_P, prompt: 'select_account', state: k });
+const connecter = k => { const acc = compte(k), scopes = k === 'cF' ? SC_F : SC_P; sessionStorage.setItem('redirMs', Date.now());
+  return acc ? pca.acquireTokenRedirect({ scopes, account: acc, loginHint: acc.username, state: k }) : pca.loginRedirect({ scopes, prompt: 'select_account', state: k }); };
 
 // ---------- Connexion Google (Gmail perso + Agenda) ----------
 // Jeton valable 1 h ; ensuite un appui sur « Actualiser » suffit (Google ne redemande pas le mot de passe).
@@ -249,7 +262,7 @@ function branchAccueil() { const s = $('prevN'); if (s) s.onchange = () => { LS.
 function zoneTodo() {
   if (!compte('cP')) return `<div class="empty">Connectez votre compte pro pour voir vos tâches et vos mails.<br><br><button class="btn g" data-con="cP">Connecter le compte pro</button></div>`;
   if (!S.todo) return '<p class="sub">Chargement…</p>';
-  if (S.todo.erreur) return `<p class="sub">${esc(S.todo.erreur)}</p>`;
+  if (S.todo.erreur) return /RECONNECTER|COMPTE_PRO|Redirection/.test(S.todo.erreur) ? `<div class="list"><div class="it"><span class="dot"></span><b>${S.todo.erreur.startsWith('Redirection') ? 'Reconnexion à Microsoft…' : 'Connexion au compte pro à renouveler'}</b></div></div><button class="btn g" data-con="cP" style="margin-top:8px;width:100%">Reconnecter le compte pro</button>` : `<p class="sub">${esc(S.todo.erreur)}</p>`;
   const T = S.todo, f = T.f || '', nb = id => T.taches.filter(x => x.lid === id && !x._f).length;
   const ligne = (x, i) => { const d = x.dueDateTime && x.dueDateTime.dateTime.slice(0, 10); return `<div class="it ${x._f ? 'done' : ''}"><button class="ck" data-t="${i}" aria-label="Cocher"></button><div><b>${esc(x.title)}</b>${d ? `<small>${d < AUJ() ? 'en retard, ' : ''}${dl(d)}</small>` : ''}</div></div>`; };
   const chips = T.listes.length > 1 ? `<div class="chips"><button class="${f ? '' : 'on'}" data-tl="">Toutes (${T.taches.filter(x => !x._f).length})</button>${T.listes.map(l => `<button class="${f === l.id ? 'on' : ''}" data-tl="${l.id}">${esc(l.displayName)} (${nb(l.id)})</button>`).join('')}</div>` : '';
@@ -677,8 +690,8 @@ window.addEventListener('pageshow', e => { if (e.persisted && pca) resync(); });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 (async () => {
   if (CFG.clientId && window.msal) {
-    pca = new msal.PublicClientApplication({ auth: { clientId: CFG.clientId, authority: 'https://login.microsoftonline.com/common', redirectUri: location.origin + location.pathname }, cache: { cacheLocation: 'localStorage' } });
-    try { await pca.initialize?.(); const r = await pca.handleRedirectPromise(); if (r && r.account && r.state) LS.set(r.state, r.account.homeAccountId); }
+    pca = new msal.PublicClientApplication({ auth: { clientId: CFG.clientId, authority: 'https://login.microsoftonline.com/common', redirectUri: location.origin + location.pathname }, cache: { cacheLocation: 'localStorage' }, system: { iframeHashTimeout: 10000 } });
+    try { await pca.initialize?.(); const r = await pca.handleRedirectPromise(); if (r && r.account && r.state) LS.set(r.state, r.account.homeAccountId); if (r) sessionStorage.removeItem('redirMs'); }
     catch (e) { erreur(e); }
   }
   rendre(); resync(true);
