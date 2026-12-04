@@ -114,16 +114,25 @@ function zoneTodo() {
   if (!compte('cP')) return `<div class="empty">Connectez votre compte pro pour voir vos tâches et vos mails.<br><br><button class="btn g" data-con="cP">Connecter le compte pro</button></div>`;
   if (!S.todo) return '<p class="sub">Chargement…</p>';
   if (S.todo.erreur) return `<p class="sub">${esc(S.todo.erreur)}</p>`;
-  return `<div class="list">${S.todo.taches.length ? S.todo.taches.map((x, i) => { const d = x.dueDateTime && x.dueDateTime.dateTime.slice(0, 10); return `<div class="it ${x._f ? 'done' : ''}"><button class="ck" data-t="${i}" aria-label="Cocher"></button><div><b>${esc(x.title)}</b><small>${esc(x.liste)}${d ? ' · ' + (d < AUJ() ? 'en retard, ' : '') + dl(d) : ''}</small></div></div>`; }).join('') : '<div class="it"><span class="dot g"></span><b>Aucune tâche en cours</b></div>'}</div>
-  ${S.todo.listes.length ? `<form id="addT" class="row" style="margin-top:8px"><input id="nt" placeholder="Nouvelle tâche…"><button class="btn g">+</button></form>` : ''}`;
+  const T = S.todo, f = T.f || '', nb = id => T.taches.filter(x => x.lid === id && !x._f).length;
+  const ligne = (x, i) => { const d = x.dueDateTime && x.dueDateTime.dateTime.slice(0, 10); return `<div class="it ${x._f ? 'done' : ''}"><button class="ck" data-t="${i}" aria-label="Cocher"></button><div><b>${esc(x.title)}</b>${d ? `<small>${d < AUJ() ? 'en retard, ' : ''}${dl(d)}</small>` : ''}</div></div>`; };
+  const chips = T.listes.length > 1 ? `<div class="chips"><button class="${f ? '' : 'on'}" data-tl="">Toutes (${T.taches.filter(x => !x._f).length})</button>${T.listes.map(l => `<button class="${f === l.id ? 'on' : ''}" data-tl="${l.id}">${esc(l.displayName)} (${nb(l.id)})</button>`).join('')}</div>` : '';
+  const groupes = T.listes.filter(l => !f || l.id === f).map(l => { const it = T.taches.map((x, i) => [x, i]).filter(([x]) => x.lid === l.id);
+    return it.length || f ? `<div class="sec"><h3>${esc(l.displayName)}</h3><span>${nb(l.id)}</span></div><div class="list">${it.length ? it.map(([x, i]) => ligne(x, i)).join('') : '<div class="it"><span class="dot g"></span><b>Aucune tâche en cours</b></div>'}</div>` : ''; }).join('');
+  return `${chips}${groupes || '<div class="list"><div class="it"><span class="dot g"></span><b>Aucune tâche en cours</b></div></div>'}
+  ${T.listes.length ? `<form id="addT" class="addt"><select id="ntl">${T.listes.map(l => `<option value="${l.id}" ${l.id === (f || T.listes[0].id) ? 'selected' : ''}>${esc(l.displayName)}</option>`).join('')}</select><div class="row"><input id="nt" placeholder="Nouvelle tâche…"><button class="btn g">+</button></div></form>` : ''}`;
 }
+// Listes To Do affichées : celles qui commencent par « Archeus » ou « SAB » (comme sur le PC), jamais Perso.
+const listeVoulue = n => /^\s*(archeus|sab)\b/i.test(n);
 async function chargerTodo() {
   try {
-    const lists = (await g('cP', 'GET', '/me/todo/lists?$top=100')).value, want = (S.D.todoListes || []).map(x => x.toLowerCase());
-    const ch = lists.filter(l => want.includes(l.displayName.toLowerCase())), taches = [];
-    for (const l of ch) (await g('cP', 'GET', `/me/todo/lists/${l.id}/tasks?$top=100&$filter=${encodeURIComponent("status ne 'completed'")}`)).value.forEach(x => taches.push({ ...x, liste: l.displayName, lid: l.id }));
+    const lists = (await g('cP', 'GET', '/me/todo/lists?$top=100')).value;
+    const ch = lists.filter(l => listeVoulue(l.displayName)).sort((a, b) => a.displayName.localeCompare(b.displayName, 'fr')), taches = [];
+    const res = await Promise.all(ch.map(l => g('cP', 'GET', `/me/todo/lists/${l.id}/tasks?$top=100&$filter=${encodeURIComponent("status ne 'completed'")}`)));
+    res.forEach((r, k) => r.value.forEach(x => taches.push({ ...x, liste: ch[k].displayName, lid: ch[k].id })));
     taches.sort((a, b) => ((a.dueDateTime || {}).dateTime || '9').localeCompare((b.dueDateTime || {}).dateTime || '9'));
-    S.todo = { listes: ch, taches };
+    const f = S.todo && S.todo.f && ch.some(l => l.id === S.todo.f) ? S.todo.f : '';
+    S.todo = { listes: ch, taches, f };
   } catch (e) { S.todo = { erreur: e.message, listes: [], taches: [] }; }
   if ($('tz')) $('tz').innerHTML = zoneTodo();
 }
@@ -217,7 +226,7 @@ function ecranReglages(premier) {
 
 // ---------- Événements ----------
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-v],[data-con],[data-mv],[data-env],[data-ch],[data-close],[data-t],[data-dos],[data-mail],[data-rep]'); if (!b) return;
+  const b = e.target.closest('[data-v],[data-con],[data-mv],[data-env],[data-ch],[data-close],[data-t],[data-tl],[data-dos],[data-mail],[data-rep]'); if (!b) return;
   const d = b.dataset;
   try {
     if (d.close) fermer();
@@ -227,6 +236,7 @@ document.addEventListener('click', async e => {
     else if (d.env) formEnvoyer(d.env);
     else if (d.ch) ouvrirChantier(d.ch);
     else if (d.t !== undefined) { const t = S.todo.taches[+d.t]; t._f = !t._f; $('tz').innerHTML = zoneTodo(); await g('cP', 'PATCH', `/me/todo/lists/${t.lid}/tasks/${t.id}`, { status: t._f ? 'completed' : 'notStarted' }); toast(t._f ? 'Tâche terminée' : 'Tâche rouverte'); }
+    else if (d.tl !== undefined) { S.todo.f = d.tl; $('tz').innerHTML = zoneTodo(); }
     else if (d.dos) { S.mail.dossier = d.dos; ouvrirMails(); }
     else if (d.mail) lireMail(d.mail);
     else if (d.rep) { b.disabled = true; await g('cP', 'POST', `/me/messages/${d.rep}/reply`, { comment: $('rep').value }); fermer(); toast('Réponse envoyée'); }
@@ -234,7 +244,7 @@ document.addEventListener('click', async e => {
 });
 document.addEventListener('submit', async e => {
   if (e.target.id === 'fReg') { e.preventDefault(); LS.set('clientId', $('rCid').value.trim()); LS.set('base', $('rBase').value.trim().replace(/^\/|\/$/g, '')); location.reload(); }
-  if (e.target.id === 'addT') { e.preventDefault(); const v = $('nt').value.trim(); if (!v) return; try { await g('cP', 'POST', `/me/todo/lists/${S.todo.listes[0].id}/tasks`, { title: v }); toast('Tâche ajoutée'); chargerTodo(); } catch (er) { erreur(er); } }
+  if (e.target.id === 'addT') { e.preventDefault(); const v = $('nt').value.trim(); if (!v) return; try { await g('cP', 'POST', `/me/todo/lists/${$('ntl').value || S.todo.listes[0].id}/tasks`, { title: v }); toast('Tâche ajoutée'); chargerTodo(); } catch (er) { erreur(er); } }
 });
 $('refresh').addEventListener('click', () => { S.mail.dossiers = []; charger().then(() => { if (S.vue === 'mails') ouvrirMails(); }); });
 

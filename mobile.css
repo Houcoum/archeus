@@ -23,7 +23,7 @@ h2{font:400 24px/1.1 Cormorant,serif;margin:22px 0 10px}
 .list{background:var(--paper);border:1px solid var(--line);border-radius:14px;overflow:hidden}
 .it{display:flex;gap:12px;align-items:flex-start;padding:13px 14px;border-bottom:1px solid var(--line);width:100%;box-sizing:border-box;text-align:left;background:none;border-left:0;border-right:0;border-top:0;font:inherit;color:inherit}
 .it:last-child{border-bottom:0}.it .dot{margin-top:7px}.it b{font-weight:500}.it small{display:block;color:var(--mute);font-size:12px}
-.it .r{margin-left:auto;text-align:right;white-space:nowrap;font-size:13px}
+.it .r:not(.dot){margin-left:auto;text-align:right;white-space:nowrap;font-size:13px}
 button.it:active{background:var(--iv)}
 .ref{color:var(--or);font-weight:500;font-size:12px}
 .sec{display:flex;justify-content:space-between;align-items:baseline;margin:20px 2px 8px}.sec h2{margin:0}.sec span{font-size:13px;color:var(--mute)}
@@ -58,3 +58,7 @@ textarea{min-height:120px;resize:vertical}
 .welcome{text-align:center;padding:30px 10px}.welcome p{color:var(--mute)}
 label{display:grid;gap:4px;font-size:13px;color:var(--mute);margin-bottom:12px}
 .steps2{display:grid;grid-template-columns:repeat(9,1fr);gap:3px;margin:8px 0 2px}.steps2 i{height:5px;border-radius:3px;background:var(--iv2)}.steps2 i.f{background:var(--or)}
+.sec h3{margin:0;font:500 13px Montserrat,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:var(--or)}
+#tz .sec:first-of-type{margin-top:6px}
+.addt{display:grid;gap:8px;margin-top:12px}.addt select{width:100%}
+.chips{scrollbar-width:none}.chips::-webkit-scrollbar{display:none}
