@@ -1,5 +1,5 @@
 // mobile.js : Archeus sur le téléphone. Lit le même dossier OneDrive (compte Microsoft perso),
-// les mails / To Do du compte pro (Microsoft Graph), et Gmail + Google Agenda perso (Google).
+// les mails / To Do du compte pro (Microsoft Graph), et Google Agenda (Google). Les mails perso ne sont plus affichés (demande de Nathan, 07/12/2026).
 // Aucune donnée n'est stockée ailleurs que chez Microsoft et Google.
 'use strict';
 // Dans l'iframe invisible de renouvellement Microsoft, on ne lance pas l'appli (MSAL lit juste l'adresse).
@@ -23,7 +23,7 @@ const SC_F = ['Files.ReadWrite'], SC_P = ['Tasks.ReadWrite', 'Mail.ReadWrite', '
 const GCID = '726148643276-c6mbh5ku8qbfidnpot0469856lp5d9u0.apps.googleusercontent.com';
 const GSC = ['https://www.googleapis.com/auth/gmail.modify', 'https://www.googleapis.com/auth/calendar'];
 const S = { vue: 'accueil', D: null, fact: null, devis: null, ch: null, todo: null, devF: 'cours',
-  mail: { compte: LS.get('mailCompte') || 'pro', dossiers: [], dossier: null, liste: [], onglet: 'focused' },
+  mail: { compte: 'pro', dossiers: [], dossier: null, liste: [], onglet: 'focused' },
   gm: { liste: null, onglet: 'principale' }, ag: { debut: null, ev: null, err: '' }, agJ: null };
 let pca = null;
 
@@ -299,7 +299,7 @@ async function chargerAgJ() {
   if ($('kAg') && S.agJ) $('kAg').textContent = S.agJ.filter(e => debutEv(e).toDateString() === new Date().toDateString()).length;
 }
 function zoneAgJ() {
-  if (!gOk()) return blocG(gLie() ? 'La connexion Google a expiré (elle dure une heure).' : 'Connectez votre compte Google pour voir votre agenda perso et votre Gmail.');
+  if (!gOk()) return blocG(gLie() ? 'La connexion Google a expiré (elle dure une heure).' : 'Connectez votre compte Google pour voir votre agenda.');
   if (!S.agJ) return '<p class="sub">Chargement…</p>';
   const L = S.agJ.slice(0, 5); if (!L.length) return '<div class="empty">Rien de prévu cette semaine</div>';
   let j = ''; return `<div class="list">${L.map(e => { const t = debutEv(e).toDateString(), h = t !== j ? `<div class="evj">${jourTitre(new Date(t))}</div>` : ''; j = t; return h + ligneEv(e); }).join('')}</div>`;
@@ -487,7 +487,7 @@ async function ouvrirMails() {
     S.mail.liste = L; rendreMails();
   } catch (e) { if (!/Redirection/.test(e.message)) z.innerHTML = enteteMails() + `<div class="empty">${esc(e.message)}</div>`; }
 }
-const enteteMails = () => `<div class="aghd"><h1>Mails</h1><button class="btn g" data-nouv="1">✉ Nouveau</button></div><div class="seg"><button class="${S.mail.compte === 'pro' ? 'on' : ''}" data-mc="pro">Pro</button><button class="${S.mail.compte === 'perso' ? 'on' : ''}" data-mc="perso">Perso (Gmail)</button></div>`;
+const enteteMails = () => `<div class="aghd"><h1>Mails</h1><button class="btn g" data-nouv="1">✉ Nouveau</button></div>`;
 const ligneMail = (id, de, sujet, apercu, date, lu, pj) => `<div class="sw" data-sw="${esc(id)}"><div class="swb"><span>${S.mail.compte === 'perso' ? 'Archiver' : 'Ranger'}</span><span>Corbeille</span></div><button class="it" data-mail="${esc(id)}"><div style="flex:1;overflow:hidden"><b style="${lu ? 'font-weight:400' : ''}">${lu ? '' : '<span class="dot y" style="margin-right:6px"></span>'}${esc(de)}</b><small style="color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(sujet || '(sans objet)')}</small><small style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(apercu || '')}</small></div><div class="r" style="font-size:11px;color:var(--mute)">${pj ? '📎<br>' : ''}${date.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}</div></button></div>`;
 function rendreMails() {
   const z = $('mz'); if (!z) return; const M = S.mail;
@@ -702,7 +702,7 @@ function ecranReglages(premier) {
   return `<h1>${premier ? 'Bienvenue' : 'Réglages'}</h1>
   ${pca ? `<h2>Comptes</h2><div class="list"><div class="it"><div><b>OneDrive</b><small>${esc((compte('cF') || {}).username || 'non connecté')}</small></div><button class="btn" style="margin-left:auto" data-con="cF">${compte('cF') ? 'Changer' : 'Connecter'}</button></div>
   <div class="it"><div><b>Compte pro (mails, To Do)</b><small>${esc((compte('cP') || {}).username || 'non connecté')}</small></div><button class="btn" style="margin-left:auto" data-con="cP">${compte('cP') ? 'Changer' : 'Connecter'}</button></div>
-  <div class="it"><div><b>Google (Gmail perso, Agenda)</b><small>${gLie() ? esc(LS.get('gEmail') || 'connecté') + (gOk() ? '' : ' · à actualiser') : 'non connecté'}</small></div><button class="btn" style="margin-left:auto" data-gcon="1">${gLie() ? 'Actualiser' : 'Connecter'}</button></div></div>` : ''}
+  <div class="it"><div><b>Google (Agenda)</b><small>${gLie() ? esc(LS.get('gEmail') || 'connecté') + (gOk() ? '' : ' · à actualiser') : 'non connecté'}</small></div><button class="btn" style="margin-left:auto" data-gcon="1">${gLie() ? 'Actualiser' : 'Connecter'}</button></div></div>` : ''}
   <details class="rg" ${premier ? 'open' : ''}><summary>Réglages avancés</summary><form id="fReg"><label>Identifiant d'application Microsoft (client ID)<input id="rCid" value="${esc(CFG.clientId)}" required></label>
   <label>Dossier Archeus dans OneDrive<input id="rBase" value="${esc(CFG.base)}"></label><button class="btn g">Enregistrer</button></form></details>`;
 }
