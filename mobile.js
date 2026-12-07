@@ -388,8 +388,8 @@ function formEnvoi({ titre, to, sujet, corps, fichierId, fichierNom, note, deja,
   if (deja) $('eDeja').onclick = async () => { try { await deja(); fermer(); } catch (er) { erreur(er); } };
   $('fEnv').onsubmit = async e => { e.preventDefault(); const b = e.submitter; b.disabled = true; b.textContent = 'Envoi…';
     try { const pdf = await b64De(await gBlob('cF', `/me/drive/items/${fichierId}/content`)), c = await corpsMail($('eB').value), dst = $('eTo').value.trim();
-      await g('cP', 'POST', '/me/sendMail', { message: { subject: $('eSub').value, body: c.body, toRecipients: dest(dst), attachments: [{ '@odata.type': '#microsoft.graph.fileAttachment', name: fichierNom, contentType: 'application/pdf', contentBytes: pdf }, ...c.inline] }, saveToSentItems: true });
-      fermer(); toast('Envoyé à ' + dst); await apres(dst);
+      const r = await expedier({ subject: $('eSub').value, body: c.body, toRecipients: dest(dst), attachments: [{ '@odata.type': '#microsoft.graph.fileAttachment', name: fichierNom, contentType: 'application/pdf', contentBytes: pdf }, ...c.inline] });
+      fermer(); fini(r, 'Le mail', 'Envoyé à ' + dst); await apres(dst);
     } catch (er) { b.disabled = false; b.textContent = 'Réessayer'; erreur(er); } };
 }
 function formEnvoyer(id) {
@@ -615,12 +615,27 @@ async function ouvrirPj(btn) {
     const u = URL.createObjectURL(b), a = document.createElement('a'); a.href = u; a.download = nom; a.target = '_blank'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60e3);
   } catch (e) { erreur(e); } btn.disabled = false;
 }
+// Envoi des mails : Microsoft refuse encore les mails envoyés directement par l'appli (550 5.7.708, compte récent),
+// alors qu'Outlook passe. L'appli prépare donc le mail complet dans les Brouillons, puis propose de l'ouvrir dans Outlook
+// pour appuyer sur Envoyer. Quand le blocage sera levé : localStorage envoiDirect = '1'.
+const ENVOI_DIRECT = LS.get('envoiDirect') === '1';
+async function expedier(msgOuId) {
+  const id = typeof msgOuId === 'string' ? msgOuId : (await g('cP', 'POST', '/me/messages', msgOuId)).id;
+  if (ENVOI_DIRECT) { await g('cP', 'POST', `/me/messages/${id}/send`); return true; }
+  return id;
+}
+function fini(r, quoi, ok) {
+  if (r === true) return toast(ok);
+  sheet(`<h2>${esc(quoi)} est prêt</h2><p class="sub" style="font-size:14px">Microsoft bloque encore les envois faits directement par l'appli. Le mail complet, avec pièce jointe et signature, t'attend dans tes Brouillons : ouvre-le dans Outlook et appuie sur <b>Envoyer</b>.</p>
+    <div class="acts"><a class="btn g w" id="oOut" href="https://outlook.office.com/mail/deeplink/compose/${encodeURIComponent(r)}" target="_blank" rel="noopener">Ouvrir dans Outlook</a><button class="btn" data-close="1">Plus tard</button></div>`);
+  $('oOut').onclick = () => setTimeout(fermer, 400);
+}
 async function repondrePro(id, texte) {
   const c = await corpsMail(texte), br = await g('cP', 'POST', `/me/messages/${id}/createReply`, {});
   const cite = br.body && br.body.content ? `<hr style="border:0;border-top:1px solid #ddd;margin:18px 0"><div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#555">${esc(br.body.content).replace(/\n/g, '<br>')}</div>` : '';
   await g('cP', 'PATCH', `/me/messages/${br.id}`, { body: { contentType: 'HTML', content: c.body.content + cite } });
   for (const im of c.inline) await g('cP', 'POST', `/me/messages/${br.id}/attachments`, im);
-  await g('cP', 'POST', `/me/messages/${br.id}/send`);
+  return expedier(br.id);
 }
 function formNouveau() {
   const perso = S.mail.compte === 'perso';
@@ -628,7 +643,7 @@ function formNouveau() {
     ${perso ? '' : '<p class="sub">✒️ Signature Archeus ajoutée automatiquement.</p>'}<div class="acts"><button type="button" class="btn" data-close="1">Annuler</button><button class="btn g w">Envoyer</button></div></form>`);
   $('fNv').onsubmit = async e => { e.preventDefault(); const b = e.submitter; b.disabled = true; b.textContent = 'Envoi…';
     try { if (perso) await gmailEnvoyer({ to: $('nTo').value, sujet: $('nSub').value, texte: $('nB').value });
-      else { const c = await corpsMail($('nB').value); await g('cP', 'POST', '/me/sendMail', { message: { subject: $('nSub').value, body: c.body, toRecipients: dest($('nTo').value), attachments: c.inline }, saveToSentItems: true }); }
+      else { const c = await corpsMail($('nB').value); const r = await expedier({ subject: $('nSub').value, body: c.body, toRecipients: dest($('nTo').value), attachments: c.inline }); fermer(); fini(r, 'Le mail', 'Mail envoyé'); return; }
       fermer(); toast('Mail envoyé'); } catch (er) { b.disabled = false; b.textContent = 'Réessayer'; erreur(er); } };
 }
 
@@ -735,7 +750,7 @@ document.addEventListener('click', async e => {
     else if (d.nouv) formNouveau();
     else if (d.mail) { if (Date.now() - swFin < 450) return; S.mail.lu = d.mail; lireMail(d.mail); }
     else if (d.pj) ouvrirPj(b);
-    else if (d.rep) { b.disabled = true; b.textContent = 'Envoi…'; try { await repondrePro(d.rep, $('rep').value); fermer(); toast('Réponse envoyée'); } catch (er) { b.disabled = false; b.textContent = 'Réessayer'; throw er; } }
+    else if (d.rep) { b.disabled = true; b.textContent = 'Envoi…'; try { const r = await repondrePro(d.rep, $('rep').value); fermer(); fini(r, 'La réponse', 'Réponse envoyée'); } catch (er) { b.disabled = false; b.textContent = 'Réessayer'; throw er; } }
     else if (d.ev) { const ev = trouverEv(d.ev); if (ev) formRdv(ev); }
     else if (d.rdv !== undefined) { if (!gOk()) { toast('Connectez d\'abord Google', true); return; } formRdv(null, d.rdv); }
     else if (d.agn) { const n = +d.agn, A = S.ag; if (!n) allerA(new Date()); else if (A.mode === 'mois') { A.debut = new Date(A.debut.getFullYear(), A.debut.getMonth() + n, 1); A.jour = null; } else A.debut.setDate(A.debut.getDate() + 7 * n); chargerAgenda(); }

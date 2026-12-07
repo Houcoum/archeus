@@ -1,6 +1,6 @@
 // sw.js : garde l'interface Archeus en cache pour qu'elle s'ouvre vite, même sans réseau.
 // Les données (OneDrive, mails) ne sont jamais mises en cache : elles viennent toujours de Microsoft.
-const CACHE = 'archeus-v10';
+const CACHE = 'archeus-v11';
 const FICHIERS = ['./', 'index.html', 'mobile.css', 'mobile.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'fonts/CormorantGaramond-300-normal.ttf', 'fonts/CormorantGaramond-400-italic.ttf', 'fonts/CormorantGaramond-400-normal.ttf', 'fonts/Montserrat-400-normal.ttf', 'fonts/Montserrat-500-normal.ttf'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FICHIERS)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
