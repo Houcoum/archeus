@@ -615,27 +615,48 @@ async function ouvrirPj(btn) {
     const u = URL.createObjectURL(b), a = document.createElement('a'); a.href = u; a.download = nom; a.target = '_blank'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60e3);
   } catch (e) { erreur(e); } btn.disabled = false;
 }
-// Envoi des mails : Microsoft refuse encore les mails envoyés directement par l'appli (550 5.7.708, compte récent),
-// alors qu'Outlook passe. L'appli prépare donc le mail complet dans les Brouillons, puis propose de l'ouvrir dans Outlook
-// pour appuyer sur Envoyer. Quand le blocage sera levé : localStorage envoiDirect = '1'.
-const ENVOI_DIRECT = LS.get('envoiDirect') === '1';
-async function expedier(msgOuId) {
-  const id = typeof msgOuId === 'string' ? msgOuId : (await g('cP', 'POST', '/me/messages', msgOuId)).id;
-  if (ENVOI_DIRECT) { await g('cP', 'POST', `/me/messages/${id}/send`); return true; }
-  return id;
+// Envoi des mails. Microsoft a refusé (550 5.7.708) les mails envoyés directement par l'appli, alors qu'Outlook passe.
+// L'appli tente l'envoi direct. Si un « Non remis » arrive dans les secondes qui suivent, elle supprime le mail refusé
+// et l'avis, recrée le mail en brouillon et propose de l'ouvrir dans Outlook. Après un refus : Outlook pendant 24 h, puis nouvel essai direct.
+const directPossible = () => Date.now() - +(LS.get('envoiBloque') || 0) > 864e5;
+async function expedier(msgOuFab) {
+  const fab = typeof msgOuFab === 'function' ? msgOuFab : async () => (await g('cP', 'POST', '/me/messages', msgOuFab)).id;
+  const id = await fab();
+  if (!directPossible()) return id;
+  const d = await g('cP', 'GET', `/me/messages/${id}?$select=internetMessageId,subject`), t = new Date(Date.now() - 10000).toISOString().replace(/\.\d+Z$/, 'Z');
+  await g('cP', 'POST', `/me/messages/${id}/send`);
+  surveillerRefus(d, t, fab); return true;
 }
-function fini(r, quoi, ok) {
+function surveillerRefus(d, t, fab) {
+  let n = 0; const suj = (d.subject || '').trim();
+  const tic = async () => { n++;
+    try {
+      const r = await g('cP', 'GET', `/me/messages?$filter=${encodeURIComponent(`receivedDateTime ge ${t}`)}&$select=id,subject&$top=40`);
+      const ndr = (r.value || []).find(m => /^(Non remis|Undeliverable)/i.test(m.subject || '') && (m.subject || '').includes(suj));
+      if (ndr) {
+        LS.set('envoiBloque', Date.now());
+        g('cP', 'DELETE', `/me/messages/${ndr.id}`).catch(() => {});
+        if (d.internetMessageId) { const s = await g('cP', 'GET', `/me/mailFolders/sentitems/messages?$filter=${encodeURIComponent(`internetMessageId eq '${d.internetMessageId.replace(/'/g, "''")}'`)}&$select=id`).catch(() => ({ value: [] }));
+          (s.value || []).forEach(x => g('cP', 'DELETE', `/me/messages/${x.id}`).catch(() => {})); }
+        fini(await fab(), 'Le mail', ''); return;
+      }
+    } catch (e) { console.warn(e); }
+    if (n < 8) setTimeout(tic, 4000); else { try { localStorage.removeItem('envoiBloque'); } catch {} }
+  };
+  setTimeout(tic, 4000);
+}function fini(r, quoi, ok) {
   if (r === true) return toast(ok);
-  sheet(`<h2>${esc(quoi)} est prêt</h2><p class="sub" style="font-size:14px">Microsoft bloque encore les envois faits directement par l'appli. Le mail complet, avec pièce jointe et signature, t'attend dans tes Brouillons : ouvre-le dans Outlook et appuie sur <b>Envoyer</b>.</p>
+  sheet(`<h2>${esc(quoi)} est prêt</h2><p class="sub" style="font-size:14px">Microsoft a refusé l'envoi direct par l'appli. Le mail complet, avec pièce jointe et signature, t'attend dans tes Brouillons : ouvre-le dans Outlook et appuie sur <b>Envoyer</b>.</p>
     <div class="acts"><a class="btn g w" id="oOut" href="https://outlook.office.com/mail/deeplink/compose/${encodeURIComponent(r)}" target="_blank" rel="noopener">Ouvrir dans Outlook</a><button class="btn" data-close="1">Plus tard</button></div>`);
   $('oOut').onclick = () => setTimeout(fermer, 400);
 }
 async function repondrePro(id, texte) {
-  const c = await corpsMail(texte), br = await g('cP', 'POST', `/me/messages/${id}/createReply`, {});
+  const c = await corpsMail(texte);
+  return expedier(async () => { const br = await g('cP', 'POST', `/me/messages/${id}/createReply`, {});
   const cite = br.body && br.body.content ? `<hr style="border:0;border-top:1px solid #ddd;margin:18px 0"><div style="font-family:Arial,Helvetica,sans-serif;font-size:13px;color:#555">${esc(br.body.content).replace(/\n/g, '<br>')}</div>` : '';
   await g('cP', 'PATCH', `/me/messages/${br.id}`, { body: { contentType: 'HTML', content: c.body.content + cite } });
   for (const im of c.inline) await g('cP', 'POST', `/me/messages/${br.id}/attachments`, im);
-  return expedier(br.id);
+  return br.id; });
 }
 function formNouveau() {
   const perso = S.mail.compte === 'perso';
