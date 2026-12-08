@@ -618,11 +618,25 @@ async function ouvrirPj(btn) {
 // Envoi des mails. Microsoft a refusé (550 5.7.708) les mails envoyés directement par l'appli, alors qu'Outlook passe.
 // L'appli tente l'envoi direct. Si un « Non remis » arrive dans les secondes qui suivent, elle supprime le mail refusé
 // et l'avis, recrée le mail en brouillon et propose de l'ouvrir dans Outlook. Après un refus : Outlook pendant 24 h, puis nouvel essai direct.
-const directPossible = () => Date.now() - +(LS.get('envoiBloque') || 0) > 864e5;
+// Blocage connu si un « Non remis » 5.7.708 est arrivé dans les dernières 24 h (n'importe quel dossier, même Éléments supprimés) :
+// ainsi le PC et le téléphone le savent tous les deux, et seul un essai direct par jour est tenté.
+const ATTENTES = [4, 4, 4, 5, 5, 6, 8, 10, 15, 20, 25, 30, 40, 45]; // secondes : surveillance ~3,5 min, un « Non remis » peut arriver tard
+async function directPossible() {
+  if (Date.now() - +(LS.get('envoiBloque') || 0) < 864e5) return false;
+  try {
+    const t = new Date(Date.now() - 864e5).toISOString().replace(/\.\d+Z$/, 'Z');
+    const r = await g('cP', 'GET', `/me/messages?$filter=${encodeURIComponent(`receivedDateTime ge ${t}`)}&$select=id,subject,receivedDateTime&$top=100`);
+    for (const m of (r.value || []).filter(m => /^(Non remis|Undeliverable)/i.test(m.subject || '')).slice(0, 6)) {
+      const b = await g('cP', 'GET', `/me/messages/${m.id}?$select=body`);
+      if (/5\.7\.708/.test((b.body && b.body.content) || '')) { LS.set('envoiBloque', Date.parse(m.receivedDateTime)); return false; }
+    }
+  } catch (e) { console.warn(e); }
+  return true;
+}
 async function expedier(msgOuFab) {
   const fab = typeof msgOuFab === 'function' ? msgOuFab : async () => (await g('cP', 'POST', '/me/messages', msgOuFab)).id;
   const id = await fab();
-  if (!directPossible()) return id;
+  if (!(await directPossible())) return id;
   const d = await g('cP', 'GET', `/me/messages/${id}?$select=internetMessageId,subject`), t = new Date(Date.now() - 10000).toISOString().replace(/\.\d+Z$/, 'Z');
   await g('cP', 'POST', `/me/messages/${id}/send`);
   surveillerRefus(d, t, fab); return true;
@@ -641,9 +655,9 @@ function surveillerRefus(d, t, fab) {
         fini(await fab(), 'Le mail', ''); return;
       }
     } catch (e) { console.warn(e); }
-    if (n < 8) setTimeout(tic, 4000); else { try { localStorage.removeItem('envoiBloque'); } catch {} }
+    if (n < ATTENTES.length) setTimeout(tic, ATTENTES[n] * 1000); else { try { localStorage.removeItem('envoiBloque'); } catch {} }
   };
-  setTimeout(tic, 4000);
+  setTimeout(tic, ATTENTES[0] * 1000);
 }function fini(r, quoi, ok) {
   if (r === true) return toast(ok);
   sheet(`<h2>${esc(quoi)} est prêt</h2><p class="sub" style="font-size:14px">Microsoft a refusé l'envoi direct par l'appli. Le mail complet, avec pièce jointe et signature, t'attend dans tes Brouillons : ouvre-le dans Outlook et appuie sur <b>Envoyer</b>.</p>
