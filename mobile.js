@@ -451,15 +451,16 @@ async function deposerSigne(ref, files) {
 const X = { pile: [] };
 function ecranChantiers() {
   if (!S.ch) return '<p class="sub">Chargement…</p>';
-  return `<h1>Chantiers</h1><input id="chQ" placeholder="Rechercher un chantier…" style="margin:4px 0 10px"><div class="list" id="chL">${listeCh('')}</div>`;
+  return `<h1>Chantiers</h1><button class="it gesm" data-gesm="1"><span class="ico">📁</span><div><b>Gestion</b><small>Documents de l'entreprise (Administratif › GESTION)</small></div><div class="r">›</div></button><input id="chQ" placeholder="Rechercher un chantier…" style="margin:4px 0 10px"><div class="list" id="chL">${listeCh('')}</div>`;
 }
 const nomCh = c => { const m = c.name.match(/^(.*?)_(.*)_(\d{2})-(\d{2})$/); return { t: m ? m[2] : c.name, s: m ? `${m[1]} · ${MOIS[+m[4] - 1]} 20${m[3]}` : '' }; };
 const listeCh = q => { const n = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase(), L = S.ch.filter(c => !q || n(c.name).includes(n(q)));
   return L.length ? L.map(c => { const x = nomCh(c); return `<button class="it" data-ch="${c.id}"><div><b>${esc(x.t)}</b><small>${esc(x.s)}</small></div><div class="r">›</div></button>`; }).join('') : '<div class="it"><b style="font-weight:400">Aucun chantier</b></div>'; };
+async function ouvrirGestion() { try { const it = await g('cF', 'GET', `${chem('Administratif/GESTION')}?$select=id,webUrl`); X.pile = [{ id: it.id, nom: 'Gestion', url: it.webUrl }]; afficherDossier(); } catch (e) { erreur(e); } }
 async function ouvrirChantier(id) { const c = S.ch.find(x => x.id === id); X.pile = [{ id, nom: nomCh(c).t, url: c.webUrl }]; afficherDossier(); }
 async function afficherDossier() {
   const cur = X.pile[X.pile.length - 1]; sheet(`<h2>${esc(cur.nom)}</h2><p class="sub">Chargement…</p>`);
-  try { const L = (await enfantsId(cur.id)).filter(x => x.name !== 'desktop.ini').sort((a, b) => (!!b.folder - !!a.folder) || a.name.localeCompare(b.name, 'fr', { numeric: true }));
+  try { const L = (await enfantsId(cur.id)).filter(x => !/^(desktop\.ini|Archeus-donnees\.json|Archeus-mobile\.json|Temps de travail.*\.json|Sauvegardes appli)$/i.test(x.name)).sort((a, b) => (!!b.folder - !!a.folder) || a.name.localeCompare(b.name, 'fr', { numeric: true }));
     const taille = n => n > 1e6 ? (n / 1e6).toFixed(1).replace('.', ',') + ' Mo' : Math.max(1, Math.round(n / 1e3)) + ' ko';
     sheet(`<div class="xh">${X.pile.length > 1 ? '<button class="ib" data-xup="1" aria-label="Retour"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>' : ''}<div><h2 style="margin:0">${esc(cur.nom.replace(/^(\d\d)_/, '$1 '))}</h2>${X.pile.length > 1 ? `<small class="sub">${esc(X.pile.slice(0, -1).map(p => p.nom).join(' › '))}</small>` : ''}</div></div>
       <div class="acts" style="margin:12px 0"><label class="btn g w fich">📷 Photo<input type="file" accept="image/*" capture="environment" data-up="photo" hidden></label><label class="btn w fich">+ Fichiers<input type="file" multiple data-up="fich" hidden></label><button class="btn" data-xnew="1">Nouveau dossier</button></div>
@@ -769,7 +770,7 @@ function ecranReglages(premier) {
 
 // ---------- Événements ----------
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-v],[data-con],[data-gcon],[data-mv],[data-env],[data-envd],[data-ss],[data-react],[data-devf],[data-ch],[data-xdir],[data-xup],[data-xnew],[data-close],[data-t],[data-tl],[data-dos],[data-mtab],[data-gtab],[data-mc],[data-nouv],[data-mail],[data-rep],[data-pj],[data-ev],[data-rdv],[data-agn],[data-agm],[data-agj]'); if (!b) return;
+  const b = e.target.closest('[data-v],[data-gesm],[data-con],[data-gcon],[data-mv],[data-env],[data-envd],[data-ss],[data-react],[data-devf],[data-ch],[data-xdir],[data-xup],[data-xnew],[data-close],[data-t],[data-tl],[data-dos],[data-mtab],[data-gtab],[data-mc],[data-nouv],[data-mail],[data-rep],[data-pj],[data-ev],[data-rdv],[data-agn],[data-agm],[data-agj]'); if (!b) return;
   const d = b.dataset;
   try {
     if (d.close) fermer();
@@ -782,6 +783,7 @@ document.addEventListener('click', async e => {
     else if (d.ss) { if (confirm(`Classer ${d.ss} sans suite ? Il sort des devis en attente et du chiffre prévu ; vous pourrez le réactiver.`)) { await noter({ t: 'sansSuite', ref: d.ss }); toast(`${d.ss} classé sans suite`); await charger(); } }
     else if (d.react) { await noter({ t: 'reactiver', ref: d.react }); toast(`${d.react} réactivé`); await charger(); }
     else if (d.devf) { S.devF = d.devf; rendre(); }
+    else if (d.gesm) ouvrirGestion();
     else if (d.ch) ouvrirChantier(d.ch);
     else if (d.xdir) { X.pile.push({ id: d.xdir, nom: d.nom }); afficherDossier(); }
     else if (d.xup) { X.pile.pop(); afficherDossier(); }
