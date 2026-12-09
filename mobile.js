@@ -302,11 +302,20 @@ const estAr = e => /archeus/i.test(`${e.summary || ''} ${e.description || ''}`);
 const heure = d => d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 const ligneEv = e => `<button class="it ev ${estAr(e) ? 'ar' : ''}" data-ev="${esc(e.id)}"><div class="evh">${e.start.dateTime ? heure(debutEv(e)) : 'Journée'}</div><div><b>${esc(e.summary || '(sans titre)')}</b>${e.location ? `<small>📍 ${esc(e.location)}</small>` : ''}</div></button>`;
 const jourTitre = d => { const a = new Date(); a.setHours(0, 0, 0, 0); const x = new Date(d); x.setHours(0, 0, 0, 0); const k = Math.round((x - a) / 864e5); const t = d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }); return k === 0 ? `Aujourd'hui · ${t}` : k === 1 ? `Demain · ${t}` : t.replace(/^./, c => c.toUpperCase()); };
-async function lireEv(debut, fin) { return (await gg(`/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${encodeURIComponent(debut.toISOString())}&timeMax=${encodeURIComponent(fin.toISOString())}`)).items || []; }
+async function lireEv(debut, fin) { const r = await gg(`/calendar/v3/calendars/primary/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin=${encodeURIComponent(debut.toISOString())}&timeMax=${encodeURIComponent(fin.toISOString())}`); S.agDef = r.defaultReminders || []; return (r.items || []).filter(e => e.status !== 'cancelled'); }
 async function chargerAgJ() {
   try { const a = new Date(), b = new Date(); b.setHours(0, 0, 0, 0); b.setDate(b.getDate() + 7); S.agJ = await lireEv(a, b); } catch (e) { S.agJ = null; }
   if ($('agj')) $('agj').innerHTML = zoneAgJ();
   if ($('kAg') && S.agJ) $('kAg').textContent = S.agJ.filter(e => debutEv(e).toDateString() === new Date().toDateString()).length;
+  if (S.agJ) poserRappels(S.agJ, S.agDef || []);
+}
+// Chaque rendez-vous à venir reçoit un rappel Google 1 h avant (comme sur le PC) : il sonne sur le téléphone via Google Agenda
+const rappelKo = new Set();
+async function poserRappels(L, defauts) {
+  for (const e of L) { if (!e.start.dateTime || debutEv(e) <= new Date() || rappelKo.has(e.id)) continue;
+    const rem = e.reminders || {}, act = rem.useDefault ? defauts : (rem.overrides || []); if (act.some(x => x.method === 'popup' && x.minutes === 60)) continue;
+    const overrides = [...act.filter(x => !(x.method === 'popup' && x.minutes === 60)), { method: 'popup', minutes: 60 }].slice(-5);
+    try { await gg(`/calendar/v3/calendars/primary/events/${encodeURIComponent(e.id)}`, 'PATCH', { reminders: { useDefault: false, overrides } }); } catch (er) { rappelKo.add(e.id); } }
 }
 function zoneAgJ() {
   if (!gOk()) return blocG(gLie() ? 'La connexion Google a expiré (elle dure une heure).' : 'Connectez votre compte Google pour voir votre agenda.');
