@@ -213,10 +213,20 @@ function rendre() {
   if (!compte('cF') && S.vue !== 'reglages') { m.innerHTML = `<div class="welcome"><h1>Bonjour <em>Nathan</em></h1><p>Connectez le compte Microsoft qui contient votre OneDrive (là où se trouve le dossier Archeus).</p><button class="btn g" data-con="cF">Connecter mon OneDrive</button></div>`; return; }
   const c1 = S.fact ? S.fact.liste.filter(f => f.col === '01') : [], c2 = S.fact ? S.fact.liste.filter(f => f.col === '02') : [];
   $('bF').textContent = (c1.length + c2.length) || '';
-  m.innerHTML = ({ accueil: ecranAccueil, agenda: () => '<div id="agz"></div>', factures: ecranFactures, devis: ecranDevis, chantiers: ecranChantiers, mails: () => '<div id="mz"><p class="sub">Chargement…</p></div>', reglages: () => ecranReglages(false) }[S.vue] || ecranAccueil)();
+  m.innerHTML = ({ accueil: ecranAccueil, agenda: () => '<div id="agz"></div>', factures: ecranFactures, devis: ecranDevis, chantiers: ecranChantiers, mails: () => '<div id="mz"><p class="sub">Chargement…</p></div>', reglages: () => ecranReglages(false), atelier: ecranAtelier }[S.vue] || ecranAccueil)();
   if (S.vue === 'agenda') rendreAgenda();
   if (S.vue === 'accueil') branchAccueil();
 }
+// ---------- Atelier d'ébénisterie (Gaylord) : tableaux Google Sheets, à part du reste ----------
+const ATELIER = [['Stock panneaux', 'SXM', '1TyeEToxLsRx0cCDck6yOZmfNnLfHugoaRC0aQtVnrXk/edit?gid=387399661#gid=387399661'],
+  ['Stock massif', 'Bois massif', '1ous76zwqxo21JqawtyTu-8WEeqvMemE-nT-qttsi3OA/edit?gid=828929456#gid=828929456'],
+  ['Quincaillerie', '2026', '1eO219DjQIYf5hH-khKL4yWs6z6guKN9qfMW2JUPDlBA/edit?gid=458549079#gid=458549079'],
+  ['Fret', 'SXM › SBH', '17pUwagD4cuLtXUSPcJo_aTRqgTaQp7vvx5aebszafm8/edit?gid=5984186#gid=5984186'],
+  ['Verres et miroirs', 'Commandes', '10K7nLWXMGNau5fmmjeXFFcHiVZxdqwJLTc084MbIsk4/edit?gid=1116296543#gid=1116296543'],
+  ['Échantillonnage', 'Échantillons', '1CgpeV1pYt2bAnbtyplQzVaUrvAq1yek-cmRXQLFRuyo/edit?gid=1713642935#gid=1713642935'],
+  ['Suivi général', 'Tableau de suivi', '1CVFOu_jmqqzj72wRIXGLko1TQRVnOMFp/edit?gid=119875582#gid=119875582']];
+const ecranAtelier = () => `<h1>Atelier d'ébénisterie</h1><p class="sub">Les tableaux de Gaylord, à part du reste d'Archeus.</p>
+  <div class="list">${ATELIER.map(([t, s, id]) => `<a class="it" href="https://docs.google.com/spreadsheets/d/${id}" target="_blank" rel="noopener"><div><b>${esc(t)}</b><small>${esc(s)}</small></div><div class="r">↗</div></a>`).join('')}</div>`;
 const ech = f => { const cl = S.D.clients[f.clientId]; return plusJours(f.date, cl ? +cl.delai || 0 : 0); };
 function ecranAccueil() {
   if (!S.fact) return '<p class="sub">Chargement…</p>';
