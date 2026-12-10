@@ -52,8 +52,10 @@ async function reconnexion(k, acc, scopes) {
   redirMs = pca.acquireTokenRedirect({ scopes, account: acc, loginHint: acc.username, state: k }).catch(() => { redirMs = null; });
   throw new Error('Redirection…');
 }
-async function g(k, methode, url, corps, brut, html) {
+// Microsoft limite le nombre d'appels (« throttled ») : on attend le délai qu'il indique, puis on réessaie (2 fois au plus)
+async function g(k, methode, url, corps, brut, html, essai = 0) {
   const r = await fetch('https://graph.microsoft.com/v1.0' + url, { method: methode, headers: { Authorization: 'Bearer ' + await jeton(k), ...(corps !== undefined && !brut ? { 'Content-Type': 'application/json' } : {}), Prefer: `outlook.body-content-type="${html ? 'html' : 'text'}"` }, body: corps === undefined ? undefined : brut ? corps : JSON.stringify(corps) });
+  if ((r.status === 429 || r.status === 503) && essai < 2) { const s = Math.min(+(r.headers.get('Retry-After') || 0) || (essai + 1) * 3, 12); await new Promise(z => setTimeout(z, s * 1000)); return g(k, methode, url, corps, brut, html, essai + 1); }
   if (r.status === 204 || r.status === 202) return null;
   const t = await r.text(); let j = null; try { j = t ? JSON.parse(t) : null; } catch { j = t; }
   if (!r.ok) throw new Error((j && j.error && j.error.message) || 'Microsoft : erreur ' + r.status);
@@ -274,25 +276,36 @@ function zoneTodo() {
   if (!S.todo) return '<p class="sub">Chargement…</p>';
   if (S.todo.erreur) return /RECONNECTER|COMPTE_PRO|Redirection/.test(S.todo.erreur) ? `<div class="list"><div class="it"><span class="dot"></span><b>${S.todo.erreur.startsWith('Redirection') ? 'Reconnexion à Microsoft…' : 'Connexion au compte pro à renouveler'}</b></div></div><button class="btn g" data-con="cP" style="margin-top:8px;width:100%">Reconnecter le compte pro</button>` : `<p class="sub">${esc(S.todo.erreur)}</p>`;
   const T = S.todo, f = T.f || '', nb = id => T.taches.filter(x => x.lid === id && !x._f).length;
+  const vieux = T.vieux && T.le ? `<p class="sub" style="margin:0 0 6px">Liste de ${new Date(T.le).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })} · mise à jour dans un instant</p>` : '';
   const ligne = (x, i) => { const d = x.dueDateTime && x.dueDateTime.dateTime.slice(0, 10); return `<div class="it ${x._f ? 'done' : ''}"><button class="ck" data-t="${i}" aria-label="Cocher"></button><div><b>${esc(x.title)}</b>${d ? `<small>${d < AUJ() ? 'en retard, ' : ''}${dl(d)}</small>` : ''}</div></div>`; };
   const chips = T.listes.length > 1 ? `<div class="chips"><button class="${f ? '' : 'on'}" data-tl="">Toutes (${T.taches.filter(x => !x._f).length})</button>${T.listes.map(l => `<button class="${f === l.id ? 'on' : ''}" data-tl="${l.id}">${esc(l.displayName)} (${nb(l.id)})</button>`).join('')}</div>` : '';
   const groupes = T.listes.filter(l => !f || l.id === f).map(l => { const it = T.taches.map((x, i) => [x, i]).filter(([x]) => x.lid === l.id);
     return it.length || f ? `<div class="sec"><h3>${esc(l.displayName)}</h3><span>${nb(l.id)}</span></div><div class="list">${it.length ? it.map(([x, i]) => ligne(x, i)).join('') : '<div class="it"><span class="dot g"></span><b>Aucune tâche en cours</b></div>'}</div>` : ''; }).join('');
-  return `${chips}${groupes || '<div class="list"><div class="it"><span class="dot g"></span><b>Aucune tâche en cours</b></div></div>'}
+  return `${vieux}${chips}${groupes || '<div class="list"><div class="it"><span class="dot g"></span><b>Aucune tâche en cours</b></div></div>'}
   ${T.listes.length ? `<form id="addT" class="addt"><select id="ntl">${T.listes.map(l => `<option value="${l.id}" ${l.id === (f || T.listes[0].id) ? 'selected' : ''}>${esc(l.displayName)}</option>`).join('')}</select><div class="row"><input id="nt" placeholder="Nouvelle tâche…"><button class="btn g">+</button></div></form>` : ''}`;
 }
 // Listes To Do affichées : celles qui commencent par « Archeus » ou « SAB » (comme sur le PC), jamais Perso.
 const listeVoulue = n => /^\s*(archeus|sab)\b/i.test(n);
-async function chargerTodo() {
+// Dernière liste connue gardée sur le téléphone : affichée tout de suite, et conservée si Microsoft ralentit
+try { const c = JSON.parse(LS.get('todoCache') || 'null'); if (c && c.taches) S.todo = { ...c, f: '' }; } catch {}
+let todoListes = null, todoListesT = 0, todoDer = 0, todoRelance = null;
+async function chargerTodo(force) {
+  if (!force && Date.now() - todoDer < 60000 && S.todo && !S.todo.erreur) return;  // pas plus d'une lecture par minute
+  clearTimeout(todoRelance);
   try {
-    const lists = (await g('cP', 'GET', '/me/todo/lists?$top=100')).value;
-    const ch = lists.filter(l => listeVoulue(l.displayName)).sort((a, b) => a.displayName.localeCompare(b.displayName, 'fr')), taches = [];
+    if (!todoListes || force || Date.now() - todoListesT > 30 * 60000) { todoListes = (await g('cP', 'GET', '/me/todo/lists?$top=100')).value; todoListesT = Date.now(); }
+    const ch = todoListes.filter(l => listeVoulue(l.displayName)).sort((a, b) => a.displayName.localeCompare(b.displayName, 'fr')), taches = [];
     const res = await Promise.all(ch.map(l => g('cP', 'GET', `/me/todo/lists/${l.id}/tasks?$top=100&$filter=${encodeURIComponent("status ne 'completed'")}`)));
     res.forEach((r, k) => r.value.forEach(x => taches.push({ ...x, liste: ch[k].displayName, lid: ch[k].id })));
     taches.sort((a, b) => ((a.dueDateTime || {}).dateTime || '9').localeCompare((b.dueDateTime || {}).dateTime || '9'));
     const f = S.todo && S.todo.f && ch.some(l => l.id === S.todo.f) ? S.todo.f : '';
-    S.todo = { listes: ch, taches, f };
-  } catch (e) { S.todo = { erreur: e.message, listes: [], taches: [] }; }
+    S.todo = { listes: ch, taches, f, le: Date.now() }; todoDer = Date.now();
+    LS.set('todoCache', JSON.stringify({ listes: ch, taches, le: S.todo.le }));
+  } catch (e) {
+    const relire = /throttl|429|503|limit|Failed to fetch|NetworkError|Load failed/i.test(e.message);
+    if (relire) todoRelance = setTimeout(() => chargerTodo(true), 90000);  // nouvel essai discret dans 1 min 30
+    if (relire && S.todo && S.todo.taches && (S.todo.taches.length || S.todo.listes.length)) S.todo = { ...S.todo, erreur: null, vieux: true };
+    else S.todo = { erreur: relire ? 'Microsoft est un peu lent, nouvel essai dans un instant…' : e.message, listes: [], taches: [] }; }
   if ($('tz')) $('tz').innerHTML = zoneTodo();
 }
 
@@ -822,7 +835,7 @@ document.addEventListener('change', e => {
 document.addEventListener('input', e => { if (e.target.id === 'chQ') $('chL').innerHTML = listeCh(e.target.value); });
 document.addEventListener('submit', async e => {
   if (e.target.id === 'fReg') { e.preventDefault(); LS.set('clientId', $('rCid').value.trim()); LS.set('base', $('rBase').value.trim().replace(/^\/|\/$/g, '')); location.reload(); }
-  if (e.target.id === 'addT') { e.preventDefault(); const v = $('nt').value.trim(); if (!v) return; try { await g('cP', 'POST', `/me/todo/lists/${$('ntl').value || S.todo.listes[0].id}/tasks`, { title: v }); toast('Tâche ajoutée'); chargerTodo(); } catch (er) { erreur(er); } }
+  if (e.target.id === 'addT') { e.preventDefault(); const v = $('nt').value.trim(); if (!v) return; try { await g('cP', 'POST', `/me/todo/lists/${$('ntl').value || S.todo.listes[0].id}/tasks`, { title: v }); toast('Tâche ajoutée'); chargerTodo(true); } catch (er) { erreur(er); } }
 });
 // Resynchronisation complète (fichiers, factures, devis, To Do, agenda, mails pro et Gmail) :
 // à l'ouverture, quand on revient sur l'appli, et avec le bouton ↻
