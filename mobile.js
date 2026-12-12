@@ -226,9 +226,10 @@ const ATELIER = [['Stock panneaux', 'SXM', '1TyeEToxLsRx0cCDck6yOZmfNnLfHugoaRC0
   ['Fret', 'SXM › SBH', '17pUwagD4cuLtXUSPcJo_aTRqgTaQp7vvx5aebszafm8/edit?gid=5984186#gid=5984186'],
   ['Verres et miroirs', 'Commandes', '10K7nLWXMGNau5fmmjeXFFcHiVZxdqwJLTc084MbIsk4/edit?gid=1116296543#gid=1116296543'],
   ['Échantillonnage', 'Échantillons', '1CgpeV1pYt2bAnbtyplQzVaUrvAq1yek-cmRXQLFRuyo/edit?gid=1713642935#gid=1713642935'],
-  ['Suivi général', 'Tableau de suivi', '1CVFOu_jmqqzj72wRIXGLko1TQRVnOMFp/edit?gid=119875582#gid=119875582']];
+  ['Suivi général', 'Tableau de suivi', '1CVFOu_jmqqzj72wRIXGLko1TQRVnOMFp/edit?gid=119875582#gid=119875582'],
+  ['Drive de l\'atelier', 'Dossier Google Drive', 'https://drive.google.com/drive/u/1/folders/1hXIJWLFPnR3z_9_yS2RKoqaIy7a_aFL_']];
 const ecranAtelier = () => `<h1>Atelier d'ébénisterie</h1><p class="sub">Les tableaux de Gaylord, à part du reste d'Archeus.</p>
-  <div class="list">${ATELIER.map(([t, s, id]) => `<a class="it" href="https://docs.google.com/spreadsheets/d/${id}" target="_blank" rel="noopener"><div><b>${esc(t)}</b><small>${esc(s)}</small></div><div class="r">↗</div></a>`).join('')}</div>`;
+  <div class="list">${ATELIER.map(([t, s, id]) => `<a class="it" href="${/^https:/.test(id) ? id : 'https://docs.google.com/spreadsheets/d/' + id}" target="_blank" rel="noopener"><div><b>${esc(t)}</b><small>${esc(s)}</small></div><div class="r">↗</div></a>`).join('')}</div>`;
 const ech = f => { const cl = S.D.clients[f.clientId]; return plusJours(f.date, cl ? +cl.delai || 0 : 0); };
 function ecranAccueil() {
   if (!S.fact) return '<p class="sub">Chargement…</p>';
