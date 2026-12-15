@@ -144,6 +144,7 @@ function appliquer(D, a) {
   else if (a.t === 'sansSuite') { const e = et(a.ref); e.statut = 'sanssuite'; e.sansSuiteLe = a.le.slice(0, 10); }
   else if (a.t === 'reactiver') { const e = et(a.ref); delete e.statut; delete e.sansSuiteLe; }
   else if (a.t === 'paiement') { D.paiements = D.paiements || {}; D.paiements[a.ref] = a.le.slice(0, 10); }
+  else if (a.t === 'factureEnvoyee') { D.envois = D.envois || {}; if (!D.envois[a.ref]) D.envois[a.ref] = a.le.slice(0, 10); }
   else if (a.t === 'mailRange') { const T = D.triMails = D.triMails || { faits: {}, contacts: {}, journal: [] }; T.faits[a.mid] = { ch: a.ch, le: a.le, fichiers: [], objet: a.objet || '', de: a.de || '', recu: a.recu || '', mobile: true }; }
 }
 async function noter(a) {
@@ -230,7 +231,8 @@ const ATELIER = [['Stock panneaux', 'SXM', '1TyeEToxLsRx0cCDck6yOZmfNnLfHugoaRC0
   ['Drive de l\'atelier', 'Dossier Google Drive', 'https://drive.google.com/drive/u/1/folders/1hXIJWLFPnR3z_9_yS2RKoqaIy7a_aFL_']];
 const ecranAtelier = () => `<h1>Atelier d'ébénisterie</h1><p class="sub">Les tableaux de Gaylord, à part du reste d'Archeus.</p>
   <div class="list">${ATELIER.map(([t, s, id]) => `<a class="it" href="${/^https:/.test(id) ? id : 'https://docs.google.com/spreadsheets/d/' + id}" target="_blank" rel="noopener"><div><b>${esc(t)}</b><small>${esc(s)}</small></div><div class="r">↗</div></a>`).join('')}</div>`;
-const ech = f => { const cl = S.D.clients[f.clientId]; return plusJours(f.date, cl ? +cl.delai || 0 : 0); };
+// Le délai de paiement court à partir de l'envoi de la facture (pas de sa création)
+const ech = f => { const cl = S.D.clients[f.clientId], env = (S.D.envois || {})[f.ref]; return plusJours(env || f.date, cl ? +cl.delai || 0 : 0); };
 function ecranAccueil() {
   if (!S.fact) return '<p class="sub">Chargement…</p>';
   const L = S.fact.liste, c1 = L.filter(f => f.col === '01'), c2 = L.filter(f => f.col === '02');
@@ -409,6 +411,7 @@ async function deplacer(id, to) {
   const f = S.fact.liste.find(x => x.id === id), d = S.fact.dossiers[to]; if (!f || !d) return;
   try { await g('cF', 'PATCH', `/me/drive/items/${id}`, { parentReference: { id: d.id } });
     if (to === '03' && f.ref.startsWith('ARC-')) await noter({ t: 'paiement', ref: f.ref });
+    if (to === '02' && f.ref.startsWith('ARC-') && !(S.D.envois || {})[f.ref]) await noter({ t: 'factureEnvoyee', ref: f.ref });
     toast(`${f.ref} rangée dans ${d.name.replace(/\s*\(\d+\)$/, '')}`); await charger(); } catch (e) { erreur(e); }
 }
 // Fenêtre d'envoi commune (facture, devis) : texte + signature Archeus + PDF joint
