@@ -144,6 +144,7 @@ function appliquer(D, a) {
   else if (a.t === 'sansSuite') { const e = et(a.ref); e.statut = 'sanssuite'; e.sansSuiteLe = a.le.slice(0, 10); }
   else if (a.t === 'reactiver') { const e = et(a.ref); delete e.statut; delete e.sansSuiteLe; }
   else if (a.t === 'paiement') { D.paiements = D.paiements || {}; D.paiements[a.ref] = a.le.slice(0, 10); }
+  else if (a.t === 'cpsDca1') { D.cps = D.cps || {}; D.cps.dca1 = a.le.slice(0, 10); }
   else if (a.t === 'factureEnvoyee') { D.envois = D.envois || {}; if (!D.envois[a.ref]) D.envois[a.ref] = a.le.slice(0, 10); }
   else if (a.t === 'mailRange') { const T = D.triMails = D.triMails || { faits: {}, contacts: {}, journal: [] }; T.faits[a.mid] = { ch: a.ch, le: a.le, fichiers: [], objet: a.objet || '', de: a.de || '', recu: a.recu || '', mobile: true }; }
 }
@@ -242,6 +243,7 @@ function ecranAccueil() {
     ...c2.map(f => { const r = f.clientId && ech(f) < AUJ(); return [r ? 'r' : 'o', r ? `Relancer ${f.ref}` : `Paiement attendu : ${f.ref}`, `${f.client}${f.total ? ' · ' + eur(f.total) : ''}${f.clientId ? ' · échéance ' + dl(ech(f)) : ''}`, 'factures']; }),
     ...aEnv.map(d => ['y', `Envoyer le devis ${d.ref}`, `${d.client} · ${d.objet}`, 'devis']),
     ...env.map(d => ['y', `Faire signer ${d.ref}`, `${d.client} · ${d.objet}`, 'devis'])];
+  const cps = etatCPS(); if (!cps.faite) t.unshift([cps.j <= 0 ? 'r' : cps.j <= 14 ? 'o' : 'y', cps.j <= 0 ? 'Déclarer le CA à la CPS (1re fois)' : `1re déclaration CPS dans ${cps.j} jour${cps.j > 1 ? 's' : ''}`, `${cps.j <= 0 ? 'Possible depuis' : 'À partir du'} 1er mars 2027 · ${eur(cps.enc)} à déclarer · ${eur(cps.res)} de côté`, 'accueil']);
   return `<h1>Bonjour <em>Nathan</em></h1><div class="sub">${new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })}</div>
   <div class="kpis">
     <button class="k" data-v="devis"><div class="l"><span class="dot y"></span>Devis à signer</div><div class="v">${att.length}</div><div class="d">${att.length ? eur(sum(att)) + (aEnv.length ? ` · ${aEnv.length} à envoyer` : '') : 'Tout est signé'}</div></button>
@@ -249,10 +251,25 @@ function ecranAccueil() {
     <button class="k" data-v="factures"><div class="l"><span class="dot ${c2.length ? 'o' : 'g'}"></span>À encaisser</div><div class="v">${c2.length}</div><div class="d">${eur(sum(c2))}${ret.length ? ` · ${ret.length} en retard` : ''}</div></button>
     <button class="k" data-v="agenda"><div class="l"><span class="dot g"></span>Agenda</div><div class="v" id="kAg">${S.agJ ? S.agJ.filter(e => debutEv(e).toDateString() === new Date().toDateString()).length : '·'}</div><div class="d">rendez-vous aujourd'hui</div></button>
   </div>
+  ${blocCPS()}
   ${blocCA()}
   <h2>Prochains rendez-vous</h2><div id="agj">${zoneAgJ()}</div>
   <h2>À faire</h2><div class="list">${t.length ? t.map(([c, a, b, v]) => `<button class="it" data-v="${v}"><span class="dot ${c}"></span><div><b>${esc(a)}</b><small>${esc(b)}</small></div></button>`).join('') : '<div class="it"><span class="dot g"></span><b>Tout est à jour</b></div>'}</div>
   <h2>Microsoft To Do</h2><div id="tz">${zoneTodo()}</div>`;
+}
+// Cotisations CPS : 1re déclaration de CA possible 90 jours après le début d'activité (01/12/2026), soit à partir du 01/03/2027 (comme sur le PC)
+const DCA1 = '2027-03-01', MSA_URL = 'https://monespaceprive.msa.fr/lfp/group/espace-particuliers/mon-espace-prive';
+function etatCPS() {
+  const enc = S.fact.liste.filter(f => f.col === '03' && f.total && ((S.D.paiements || {})[f.ref] || f.date || '') >= '2026-12-01').reduce((s, f) => s + f.total, 0), RT = reserveTaux();
+  return { enc, res: Math.round(enc * RT) / 100, RT, j: Math.round((new Date(DCA1 + 'T12:00') - new Date(AUJ() + 'T12:00')) / 864e5), faite: (S.D.cps || {}).dca1 || null };
+}
+function blocCPS() {
+  const c = etatCPS(), coul = c.faite ? '#9bb98a' : c.j <= 0 ? '#c4452f' : c.j <= 14 ? '#d98a3a' : '#C8A97A';
+  return `<div class="cpsm" style="border:2px solid ${coul};border-radius:16px;padding:14px 16px;margin:14px 0;background:#fffaf0">
+    <div style="display:flex;justify-content:space-between;align-items:baseline"><b>Cotisations CPS</b><small style="color:${coul}">${c.faite ? '1re déclaration faite' : 'Rappel'}</small></div>
+    <div style="font:400 30px/1.2 Cormorant,serif;color:#c4452f;margin-top:6px">${eur(c.res)}</div><small class="sub" style="display:block">à garder de côté (${String(c.RT).replace('.', ',')} % des ${eur(c.enc)} encaissés depuis le 1er décembre)</small>
+    <p style="margin:10px 0 0;font-size:14px">${c.faite ? `Déclaration faite le ${dl(c.faite)} : attendez le 1er appel de cotisations.` : c.j > 0 ? `1re déclaration de CA : à partir du <b>1er mars 2027</b>, dans <b>${c.j} jours</b>. Elle couvre tout l'encaissé depuis le 1er décembre.` : `<b>C'est le moment</b> de faire la 1re déclaration de CA (tout l'encaissé depuis le 1er décembre).`}</p>
+    <div class="acts" style="margin-top:10px"><a class="btn g w" href="${MSA_URL}" target="_blank" rel="noopener">Espace MSA / CPS</a>${c.faite ? '' : '<button class="btn" data-cpsok="1">C\'est fait</button>'}</div></div>`;
 }
 // Chiffre d'affaires sur 12 mois glissants + prévisionnel (reste à facturer des devis signés, étalé sur N mois)
 function blocCA() {
@@ -796,7 +813,7 @@ function ecranReglages(premier) {
 
 // ---------- Événements ----------
 document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-v],[data-gesm],[data-con],[data-gcon],[data-mv],[data-env],[data-envd],[data-ss],[data-react],[data-devf],[data-ch],[data-xdir],[data-xup],[data-xnew],[data-close],[data-t],[data-tl],[data-dos],[data-mtab],[data-gtab],[data-mc],[data-nouv],[data-mail],[data-rep],[data-pj],[data-ev],[data-rdv],[data-agn],[data-agm],[data-agj]'); if (!b) return;
+  const b = e.target.closest('[data-v],[data-gesm],[data-con],[data-gcon],[data-mv],[data-env],[data-envd],[data-ss],[data-react],[data-devf],[data-ch],[data-xdir],[data-xup],[data-xnew],[data-close],[data-t],[data-tl],[data-dos],[data-mtab],[data-gtab],[data-mc],[data-nouv],[data-mail],[data-rep],[data-pj],[data-ev],[data-rdv],[data-agn],[data-agm],[data-agj],[data-cpsok]'); if (!b) return;
   const d = b.dataset;
   try {
     if (d.close) fermer();
@@ -815,6 +832,7 @@ document.addEventListener('click', async e => {
     else if (d.xup) { X.pile.pop(); afficherDossier(); }
     else if (d.xnew) { const n = prompt('Nom du nouveau dossier'); if (n && n.trim()) { await g('cF', 'POST', `/me/drive/items/${X.pile[X.pile.length - 1].id}/children`, { name: nomPropre(n), folder: {}, '@microsoft.graph.conflictBehavior': 'rename' }); toast('Dossier créé'); afficherDossier(); } }
     else if (d.t !== undefined) { const t = S.todo.taches[+d.t]; t._f = !t._f; $('tz').innerHTML = zoneTodo(); await g('cP', 'PATCH', `/me/todo/lists/${t.lid}/tasks/${t.id}`, { status: t._f ? 'completed' : 'notStarted' }); toast(t._f ? 'Tâche terminée' : 'Tâche rouverte'); }
+    else if (d.cpsok) { await noter({ t: 'cpsDca1' }); toast('1re déclaration CPS notée comme faite'); rendre(); }
     else if (d.tl !== undefined) { S.todo.f = d.tl; $('tz').innerHTML = zoneTodo(); }
     else if (d.mc) { S.mail.compte = d.mc; LS.set('mailCompte', d.mc); $('mz').innerHTML = enteteMails() + '<p class="sub">Chargement…</p>'; ouvrirMails(); }
     else if (d.dos) { S.mail.dossier = d.dos; ouvrirMails(); }
